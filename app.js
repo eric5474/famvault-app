@@ -1,0 +1,908 @@
+// FamVault web app — serverless: every device keeps the encrypted vault and syncs through
+// each person's own Google Drive. No frameworks, no inline scripts, no innerHTML with user data.
+import * as C from "./crypto.js";
+import { FamVault, FamVaultError } from "./core.js";
+import { GoogleDrive } from "./drive.js";
+import { IdbStore } from "./store-idb.js";
+import { createAuth, AuthNeeded } from "./auth.js";
+import config from "./config.js";
+
+const $app = document.getElementById("app");
+const auth = createAuth(config);
+const fv = new FamVault({
+  drive: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.getToken() }),
+  store: new IdbStore(),
+});
+const PREFS_KEY = "famvault.prefs";
+const prefs = Object.assign({ autolockMin: 10, clipboardSec: 45 }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })());
+const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* */ } };
+
+// ---------------- tiny DOM helpers ----------------
+function el(tag, props, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "value") n.value = v;
+    else if (k === "checked") n.checked = !!v;
+    else if (k === "style") n.style.cssText = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) n.append(c instanceof Node ? c : String(c));
+  return n;
+}
+const ICONS = {
+  logo: '<path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="currentColor" opacity=".18"/><path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="16" cy="14" r="3.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 17.6v6M16 21h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  all: '<path d="M4 6h16M4 12h16M4 18h16"/>', star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  vault: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M15 12h2"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.2c2.4.2 4.1 1.8 4.6 4.8"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M14 9l2 2"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  shield: '<path d="M12 3 4 6v6c0 4.8 3.4 8.9 8 10 4.6-1.1 8-5.2 8-10V6z"/><path d="m9 12 2 2 4-4"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', eyeoff: '<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>', back: '<path d="m15 18-6-6 6-6"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>', dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1" fill="currentColor"/><circle cx="15" cy="15" r="1" fill="currentColor"/><circle cx="15" cy="9" r="1" fill="currentColor"/><circle cx="9" cy="15" r="1" fill="currentColor"/>',
+  note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>', card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>', dots: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
+  cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18z"/>', qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', join: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
+};
+function icon(name) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", name === "logo" ? "0 0 32 32" : "0 0 24 24");
+  if (name !== "logo") for (const [k, v] of Object.entries({ fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" })) s.setAttribute(k, v);
+  s.innerHTML = ICONS[name] || ""; // static, trusted markup
+  return s;
+}
+let markN = 0;
+function logoMark() {
+  const id = `fvg${++markN}`;
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 512 512"); s.setAttribute("aria-hidden", "true");
+  s.innerHTML = `<defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7B5CFF"/><stop offset="1" stop-color="#C24CF0"/></linearGradient></defs>` +
+    `<rect width="512" height="512" rx="116" fill="url(#${id})"/><path d="M256 104 108 228a20 20 0 0 0-7 15v137a28 28 0 0 0 28 28h254a28 28 0 0 0 28-28V243a20 20 0 0 0-7-15z" fill="#fff"/>` +
+    `<circle cx="256" cy="282" r="38" fill="#6A47F2"/><path d="M240 300h32l12 70h-56z" fill="#6A47F2"/>`; // static, trusted markup
+  return el("span", { class: "mark" }, s);
+}
+const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Fam", el("b", {}, "Vault")));
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+function hue(s) { let h = 0; for (const ch of s || "?") h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
+function tile(text) {
+  const letter = (text || "?").replace(/^https?:\/\/(www\.)?/, "").trim().charAt(0).toUpperCase() || "?";
+  const h = hue(text);
+  return el("div", { class: "favicon", style: `background:linear-gradient(135deg,hsl(${h} 62% 52%),hsl(${(h + 28) % 360} 58% 40%))` }, letter);
+}
+function avatar(name) { return el("div", { class: "avatar", style: `background:hsl(${hue(name)} 50% 45%)` }, (name || "?").charAt(0).toUpperCase()); }
+function fmtDate(ts) { return ts ? new Date(ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—"; }
+function ago(ts) {
+  if (!ts) return "never";
+  const s = Math.round((Date.now() - ts) / 1000);
+  return s < 45 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : fmtDate(ts);
+}
+const errMsg = (e) => (e instanceof Error ? e.message : String(e));
+
+async function copy(text, what = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${what} — clears in ${prefs.clipboardSec}s`);
+    clearTimeout(copy._t);
+    copy._t = setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText(""); } catch { /* */ } }, prefs.clipboardSec * 1000);
+  } catch { toast("Couldn't copy (clipboard needs HTTPS)"); }
+}
+function download(filename, content, type = "text/plain") {
+  const a = el("a", { href: URL.createObjectURL(new Blob([content], { type })), download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// ---------------- QR codes ----------------
+function qrNode(text, size = 300) {
+  const q = window.qrcode(0, "L"); q.addData(text); q.make();
+  const n = q.getModuleCount(), cell = Math.max(2, Math.floor(size / (n + 8)));
+  const cv = el("canvas", { width: (n + 8) * cell, height: (n + 8) * cell, class: "qr", "aria-label": "QR code" });
+  const g = cv.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect((c + 4) * cell, (r + 4) * cell, cell, cell);
+  return cv;
+}
+/** Show a code as QR + text with copy/share buttons. */
+function codeBox(code, label) {
+  return el("div", { class: "code-box stack" },
+    el("div", { style: "text-align:center" }, qrNode(code)),
+    el("div", { class: "mono small code-text" }, code),
+    el("div", { class: "row", style: "justify-content:center;flex-wrap:wrap" },
+      el("button", { type: "button", class: "btn sm", onclick: () => copy(code, `${label} copied`) }, icon("copy"), "Copy"),
+      navigator.share ? el("button", { type: "button", class: "btn sm", onclick: () => navigator.share({ text: code }).catch(() => {}) }, "Share…") : null));
+}
+/** Scan a QR code with the camera. Resolves with the text, or null. */
+function scanQr() {
+  return new Promise(async (resolve) => {
+    let stream, stopped = false;
+    const video = el("video", { playsinline: true, muted: true, style: "width:100%;border-radius:12px;background:#000" });
+    const cv = document.createElement("canvas");
+    const stop = (v) => { stopped = true; stream?.getTracks().forEach((t) => t.stop()); ov.remove(); resolve(v); };
+    const ov = el("div", { class: "overlay" }, el("div", { class: "dialog" }, el("header", {}, el("h3", {}, "Scan QR code"), el("button", { class: "icon-btn", onclick: () => stop(null) }, icon("x"))),
+      el("div", { class: "body" }, video, el("p", { class: "small muted" }, "Point the camera at the code on the other phone."))));
+    document.body.append(ov);
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
+    catch { stop(null); toast("Camera not available — paste the code instead"); return; }
+    video.srcObject = stream; await video.play();
+    const tick = () => {
+      if (stopped) return;
+      if (video.videoWidth) {
+        cv.width = video.videoWidth; cv.height = video.videoHeight;
+        const g = cv.getContext("2d", { willReadFrequently: true }); g.drawImage(video, 0, 0);
+        const r = window.jsQR(g.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height);
+        if (r?.data) return stop(r.data);
+      }
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+}
+/** Text area + "scan" button for receiving a code. */
+function codeInput(placeholder) {
+  const ta = el("textarea", { class: "mono small", rows: 3, placeholder, spellcheck: "false", autocomplete: "off" });
+  const node = el("div", { class: "stack" }, ta, navigator.mediaDevices ? el("button", { type: "button", class: "btn sm", onclick: async () => { const t = await scanQr(); if (t) { ta.value = t; ta.dispatchEvent(new Event("input")); } } }, icon("camera"), "Scan QR code") : null);
+  return { ta, node };
+}
+
+// ---------------- dialogs & forms ----------------
+function dialog(title, body, buttons = []) {
+  return new Promise((resolve) => {
+    const close = (v) => { ov.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") close(null); };
+    const ov = el("div", { class: "overlay", onclick: (e) => { if (e.target === ov) close(null); } },
+      el("div", { class: "dialog", role: "dialog", "aria-modal": "true" },
+        el("header", {}, el("h3", {}, title), el("button", { class: "icon-btn", "aria-label": "Close", onclick: () => close(null) }, icon("x"))),
+        el("div", { class: "body" }, body),
+        buttons.length ? el("footer", {}, buttons.map((b) => el("button", { class: "btn " + (b.cls || ""), onclick: async (e) => {
+          if (b.onClick) { e.target.disabled = true; try { const r = await b.onClick(); if (r !== false) close(r ?? b.value); } finally { e.target.disabled = false; } }
+          else close(b.value);
+        } }, b.label))) : null));
+    document.addEventListener("keydown", onKey);
+    document.body.append(ov);
+    ov.querySelector("input, select, textarea")?.focus();
+  });
+}
+const closeDialogs = () => document.querySelectorAll(".overlay").forEach((o) => o.remove());
+const confirmDialog = (title, msg, okLabel = "Confirm", danger = true) =>
+  dialog(title, el("p", { style: "margin:0" }, msg), [{ label: "Cancel", value: false }, { label: okLabel, value: true, cls: danger ? "danger solid" : "primary" }]);
+
+function passwordField(props = {}) {
+  const input = el("input", { type: "password", autocomplete: props.autocomplete || "current-password", ...props });
+  const btn = el("button", { type: "button", class: "icon-btn", "aria-label": "Show password", onclick: () => {
+    input.type = input.type === "password" ? "text" : "password"; btn.replaceChildren(icon(input.type === "password" ? "eye" : "eyeoff"));
+  } }, icon("eye"));
+  return { input, node: el("div", { class: "row", style: "position:relative" }, input, el("div", { style: "position:absolute;right:4px" }, btn)) };
+}
+function strengthBar(input) {
+  const bar = el("div"); const lbl = el("div", { class: "small muted", style: "margin-top:4px" });
+  const colors = ["transparent", "var(--danger)", "var(--warn)", "var(--accent-2)", "var(--ok)"];
+  const upd = () => { const s = C.strength(input.value); bar.style.cssText = `width:${s.score * 25}%;background:${colors[s.score]}`; lbl.textContent = input.value ? `${s.label} · about ${s.bits} bits` : ""; };
+  input.addEventListener("input", upd); upd();
+  return el("div", {}, el("div", { class: "strength" }, bar), lbl);
+}
+function newPasswordFields(label = "Master password") {
+  const a = passwordField({ required: true, autocomplete: "new-password" });
+  const b = passwordField({ required: true, autocomplete: "new-password" });
+  return {
+    a, nodes: [el("label", { class: "field" }, el("span", {}, label), a.node, strengthBar(a.input)), el("label", { class: "field" }, el("span", {}, "Type it again"), b.node)],
+    check() {
+      if (a.input.value !== b.input.value) throw new Error("Passwords don't match");
+      if (a.input.value.length < 10) throw new Error("Use at least 10 characters — a few random words works well");
+      if (C.strength(a.input.value).score < 2) throw new Error("That password is too easy to guess");
+    },
+  };
+}
+function formHandler(form, errBox, fn) {
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]");
+    errBox.classList.add("hidden");
+    btn.disabled = true; const label = btn.textContent; btn.textContent = "Working…";
+    try { await fn(); } catch (err) { errBox.textContent = errMsg(err); errBox.classList.remove("hidden"); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  });
+}
+const lab = (t, ...n) => el("label", { class: "field" }, el("span", {}, t), ...n);
+function authShell(...content) { $app.replaceChildren(el("div", { class: "auth" }, el("div", { class: "auth-card" }, brand(), ...content))); }
+
+// ---------------- start-up & sign-in ----------------
+async function boot() {
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open FamVault over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
+  if (config.mode === "google" && !config.googleClientId) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of FamVault isn't configured yet: add your Google client ID to config.js (see README)."));
+  const dev = await fv.deviceInfo();
+  if (dev.secretKey && await fv.localAccount()) return renderUnlock(); // works offline; Drive connects after unlock
+  if (!auth.hasToken()) return renderConnect();
+  await afterConnect();
+}
+
+function renderConnect() {
+  const err = el("div", { class: "error hidden" });
+  let form;
+  if (auth.mode === "mock") {
+    const email = el("input", { type: "email", required: true, placeholder: "you@gmail.com" });
+    const name = el("input", { type: "text", placeholder: "Your name" });
+    form = el("form", { class: "stack" }, el("div", { class: "warnbox small" }, "Test mode: a pretend Google Drive running on this computer."),
+      lab("Google account email", email), lab("Name", name), err, el("button", { type: "submit", class: "btn primary block" }, icon("cloud"), "Connect Google Drive"));
+    formHandler(form, err, async () => { await auth.signIn({ email: email.value.trim(), name: name.value.trim() }); await afterConnect(); });
+  } else {
+    form = el("form", { class: "stack" }, err, el("button", { type: "submit", class: "btn primary block" }, icon("cloud"), "Continue with Google Drive"));
+    formHandler(form, err, async () => { await auth.signIn({}); await afterConnect(); });
+  }
+  authShell(el("h1", {}, "Your family's passwords"), el("p", { class: "lead" }, "Encrypted on your devices and synced through your own Google Drive. Nobody else — not Google, not us — can read them."), form,
+    el("p", { class: "small faint", style: "margin-top:16px" }, "FamVault only gets access to its own files in your Drive, never your documents or photos."));
+}
+
+async function afterConnect() {
+  let who;
+  try { who = await fv.connect(); }
+  catch (e) {
+    if (e.code === "other_account") return authShell(el("div", { class: "error", style: "margin-top:16px" }, e.message),
+      el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: () => { auth.signOut(); renderConnect(); } }, "Use the other Google account"),
+      el("div", { class: "spacer" }), el("button", { class: "btn danger block", onclick: async () => { if (await confirmDialog("Forget this device?", "Removes FamVault data from this browser. Your vaults stay safe in Google Drive.", "Forget")) { await fv.forgetDevice(); location.reload(); } } }, "Forget this device"));
+    if (e instanceof AuthNeeded) return renderConnect();
+    return authShell(el("div", { class: "error", style: "margin-top:16px" }, errMsg(e)), el("button", { class: "btn block", onclick: () => location.reload() }, "Try again"));
+  }
+  const remote = await fv.findRemoteAccount();
+  if (!remote) return renderCreate(who);
+  if ((await fv.deviceInfo()).secretKey) return renderUnlock();
+  renderSignInDevice(who);
+}
+
+function renderCreate(who) {
+  const name = el("input", { type: "text", required: true, autocomplete: "name", value: who.name || "" });
+  const p = newPasswordFields(); const err = el("div", { class: "error hidden" });
+  const form = el("form", { class: "stack" }, lab("Your name", name), ...p.nodes,
+    el("div", { class: "note small" }, "Nobody can reset this password for you. You'll get an Emergency Kit, and you can choose family members who can help you back in."),
+    err, el("button", { type: "submit", class: "btn primary block" }, "Create my vault"));
+  formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.createAccount({ name: name.value, password: p.a.input.value }); renderEmergencyKit(secretKey, startMain); });
+  authShell(el("h1", {}, "Create your FamVault"), el("p", { class: "lead" }, `Signed in to Google as ${who.email}.`), form);
+}
+
+function renderSignInDevice(who) {
+  const sk = el("input", { type: "text", required: true, class: "mono", placeholder: "FV1-XXXXX-XXXXX-…", autocomplete: "off", spellcheck: "false" });
+  const pw = passwordField({ required: true }); const err = el("div", { class: "error hidden" });
+  const form = el("form", { class: "stack" }, lab("Secret Key (from your Emergency Kit)", sk), lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Sign in"));
+  formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value, secretKey: sk.value }); startMain(); });
+  authShell(el("h1", {}, "Welcome back"), el("p", { class: "lead" }, `Found your FamVault in ${who.email}'s Google Drive. This device needs your Secret Key once.`), form,
+    el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", onclick: renderRecoverStart }, "Forgot your password or lost your Emergency Kit?"));
+}
+
+async function renderUnlock() {
+  const dev = await fv.deviceInfo();
+  const acc = await fv.localAccount();
+  const pw = passwordField({ required: true });
+  const err = el("div", { class: "error hidden" });
+  const form = el("form", { class: "stack" }, lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Unlock"));
+  formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value }); startMain(); });
+  authShell(
+    el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted" }, dev.email))),
+    el("div", { class: "spacer" }), form, el("div", { class: "spacer" }),
+    el("button", { class: "btn ghost sm block", onclick: async () => {
+      if (!auth.hasToken()) { try { await auth.signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
+      try { await fv.connect(); renderRecoverStart(); } catch (e) { toast(errMsg(e)); }
+    } }, "Forgot your password?"));
+  setTimeout(() => pw.input.focus(), 50);
+}
+
+function emergencyKitText(secretKey) {
+  const m = fv.me || {};
+  return `FAMVAULT EMERGENCY KIT
+=======================
+Keep this somewhere safe (printed, in a drawer or safe).
+Anyone with this kit AND your master password AND your Google account can open your vault.
+
+Name:            ${m.name || ""}
+Google account:  ${m.email || ""}
+Secret Key:      ${secretKey}
+
+Master password: _________________________________ (write by hand, or keep it in your head)
+
+Created: ${new Date().toLocaleString()}
+
+New phone or computer: open FamVault, connect the same Google account, enter the Secret Key and master password.
+Forgot your password: tap "Forgot your password?" and ask your recovery helpers to scan your codes.
+`;
+}
+function renderEmergencyKit(secretKey, next) {
+  const saved = el("input", { type: "checkbox" });
+  const goBtn = el("button", { class: "btn primary block", disabled: true, onclick: next }, "Continue");
+  saved.addEventListener("change", () => { goBtn.disabled = !saved.checked; });
+  authShell(el("h1", {}, "Save your Emergency Kit"),
+    el("p", { class: "lead" }, "This is your Secret Key. With your master password it opens your vault on a new device. It never leaves your devices."),
+    el("div", { class: "secret-key" }, secretKey), el("div", { class: "spacer" }),
+    el("div", { class: "row" }, el("button", { class: "btn grow", onclick: () => download("FamVault-Emergency-Kit.txt", emergencyKitText(secretKey)) }, "Download kit"),
+      el("button", { class: "btn grow", onclick: () => copy(secretKey, "Secret Key copied") }, icon("copy"), "Copy")),
+    el("div", { class: "spacer" }), el("div", { class: "warnbox small" }, "Print it or write it down, then delete the download."),
+    el("div", { class: "spacer" }), el("label", { class: "check" }, saved, el("span", {}, "I've saved my Emergency Kit")), el("div", { class: "spacer" }), goBtn);
+}
+
+// ---------------- recovery (person who forgot) ----------------
+async function renderRecoverStart() {
+  let session;
+  try { session = await fv.startRecovery(); }
+  catch (e) { return authShell(el("h1", {}, "Can't recover"), el("div", { class: "error" }, errMsg(e)), el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: boot }, "Back")); }
+  const progress = el("div", { class: "pill accent" });
+  let need = session.threshold;
+  const setProgress = () => { progress.textContent = need ? `${need} more helper${need > 1 ? "s" : ""} needed` : "Enough helpers have answered"; };
+  setProgress();
+  const answer = codeInput("Paste a helper's reply (starts with FVS1.)");
+  const ansErr = el("div", { class: "error hidden" });
+  const finish = el("div", { class: "hidden" });
+  const addAnswer = async () => {
+    ansErr.classList.add("hidden");
+    try { need = await fv.addRecoveryAnswer(answer.ta.value); answer.ta.value = ""; setProgress(); toast("Reply accepted"); if (!need) finish.classList.remove("hidden"); }
+    catch (e) { ansErr.textContent = errMsg(e); ansErr.classList.remove("hidden"); }
+  };
+  answer.ta.addEventListener("input", () => { if (answer.ta.value.trim().startsWith("FVS1.") && answer.ta.value.trim().length > 60) addAnswer(); });
+  const p = newPasswordFields("New master password"); const err = el("div", { class: "error hidden" });
+  const form = el("form", { class: "stack" }, ...p.nodes, err, el("button", { type: "submit", class: "btn primary block" }, "Set new password"));
+  formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.finishRecovery(p.a.input.value); renderEmergencyKit(secretKey, startMain); });
+  finish.append(el("h3", {}, "Choose a new master password"), form);
+  authShell(el("h1", {}, "Recover with family"),
+    el("p", { class: "lead" }, `Any ${session.threshold} of your helpers can help. Show each one their code — they scan it in their FamVault (Family → Help someone recover) and show you a reply.`),
+    progress, el("div", { class: "spacer" }),
+    ...session.requests.map((r) => el("details", { class: "card" }, el("summary", { style: "cursor:pointer;font-weight:600" }, `Code for ${r.helper.name}`),
+      el("div", { class: "small muted", style: "margin:6px 0" }, `${r.helper.name}'s key: `, el("span", { class: "mono" }, r.helper.fingerprint)), codeBox(r.code, "Request code"))),
+    el("div", { class: "spacer" }), el("h3", {}, "Replies from helpers"), answer.node, ansErr,
+    el("button", { class: "btn sm", onclick: addAnswer }, "Add reply"), el("div", { class: "spacer" }), finish,
+    el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", onclick: boot }, "Cancel"));
+}
+
+// ---------------- main app ----------------
+const state = { view: "items", filter: "all", q: "", selected: null, editing: null, showDetail: false, sync: { busy: false, at: 0, error: null } };
+const sel = (i) => i && state.selected && i.id === state.selected.id && i.vaultId === state.selected.vaultId;
+let lastActivity = Date.now();
+
+async function startMain() {
+  Object.assign(state, { view: "items", filter: "all", selected: null, editing: null, showDetail: false });
+  render();
+  syncNow({ quiet: true, full: true });
+}
+function lockApp(msg) {
+  fv.lock(); state.selected = null; state.editing = null;
+  closeDialogs(); renderUnlock();
+  if (msg) toast(msg);
+}
+
+async function syncNow({ quiet = false, full = false } = {}) {
+  if (!fv.unlocked || state.sync.busy) return;
+  if (!auth.hasToken()) { state.sync.error = "reconnect"; return render(); }
+  if (!fv.who) { try { await fv.connect(); } catch (e) { state.sync.error = errMsg(e); return render(); } }
+  state.sync.busy = true; updateSyncChip();
+  try {
+    const r = full || !quiet ? await fv.syncAll() : await fv.syncChanges();
+    state.sync.at = Date.now(); state.sync.error = r.ok ? null : r.errors[0];
+    state.sync.changed = r.changed !== false;
+    if (r.conflicts) toast(`${r.conflicts} item${r.conflicts > 1 ? "s were" : " was"} edited on two devices — kept both as "conflict copy"`);
+    else if (!quiet) toast(r.ok ? "Synced" : r.errors[0]);
+  } catch (e) {
+    state.sync.error = e instanceof AuthNeeded ? "reconnect" : navigator.onLine === false ? "offline" : errMsg(e);
+  } finally { state.sync.busy = false; }
+  if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing) render(); else updateSyncChip();
+}
+// Live sync: local edits go up right away; other people's edits are picked up from Drive's
+// change feed every few seconds while FamVault is open (one tiny request when nothing changed).
+let syncTimer = null;
+const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow({ quiet: true }), 300); };
+const LIVE_MS = config.liveSyncSeconds ? config.liveSyncSeconds * 1000 : 8000;
+setInterval(() => { if (fv.unlocked && !document.hidden) syncNow({ quiet: true }); }, LIVE_MS);
+setInterval(() => { if (fv.unlocked && !document.hidden) syncNow({ quiet: true, full: true }); }, 5 * 60000);
+addEventListener("online", () => syncSoon());
+
+function syncChip() {
+  const s = state.sync, pending = fv.vaults.reduce((n, v) => n + (v.pendingCount || 0), 0);
+  let text, cls = "";
+  if (s.busy) text = "Syncing…";
+  else if (s.error === "reconnect") { text = "Reconnect Google Drive"; cls = "warn"; }
+  else if (s.error === "offline") { text = pending ? `Offline · ${pending} change${pending > 1 ? "s" : ""} saved here` : "Offline"; cls = "warn"; }
+  else if (s.error) { text = "Sync problem"; cls = "danger"; }
+  else if (pending) { text = `${pending} change${pending > 1 ? "s" : ""} to sync`; cls = "warn"; }
+  else text = Date.now() - s.at < 30000 ? "Live · up to date" : `Synced ${ago(s.at)}`;
+  return el("button", { class: `sync-chip pill ${cls}`, id: "sync-chip", title: s.error && s.error !== "reconnect" && s.error !== "offline" ? s.error : "Sync now", onclick: async () => {
+    if (s.error === "reconnect") { try { await auth.signIn({ hint: fv.me?.email }); state.sync.error = null; } catch (e) { return toast(errMsg(e)); } }
+    syncNow();
+  } }, icon("cloud"), text);
+}
+function updateSyncChip() { const c = document.getElementById("sync-chip"); if (c) c.replaceWith(syncChip()); }
+
+const vaultName = (id) => fv.vault(id)?.name || "?";
+const writableVaults = () => fv.vaults.filter((v) => v.status !== "lost" && v.integrity !== "bad");
+
+function filteredItems() {
+  let items = fv.items;
+  if (state.filter === "fav") items = items.filter((i) => i.favorite);
+  else if (state.filter.startsWith("cat:")) items = items.filter((i) => (i.type || "login") === state.filter.slice(4));
+  else if (state.filter !== "all") items = items.filter((i) => i.vaultId === state.filter);
+  const q = state.q.trim().toLowerCase();
+  if (q) items = items.filter((i) => [i.title, i.username, i.url, i.notes].some((f) => (f || "").toLowerCase().includes(q)));
+  return items;
+}
+
+function render() {
+  if (!fv.unlocked) return renderUnlock();
+  const shell = el("div", { class: "shell" + (state.showDetail ? " show-detail" : "") });
+  shell.append(sidebar());
+  if (state.view === "items") shell.append(listPane(), detailPane());
+  else shell.append(el("div", { class: "page" }, ({ generator: generatorPage, family: familyPage, settings: settingsPage, watchtower: watchtowerPage })[state.view]()));
+  shell.append(tabbar());
+  const searching = document.activeElement?.type === "search";
+  $app.replaceChildren(shell);
+  if (searching) { const q = $app.querySelector("input[type=search]"); q?.focus(); q?.setSelectionRange(q.value.length, q.value.length); }
+}
+function go(view, extra = {}) { Object.assign(state, { view, showDetail: false, editing: null }, extra); render(); }
+
+const CATS = [["login", "Logins", "key"], ["note", "Secure notes", "note"], ["card", "Credit cards", "card"]];
+function vaultIco(v) {
+  return el("span", { class: "vault-ico", style: `background:${v.type === "personal" ? "var(--grad)" : `hsl(${hue(v.name)} 55% 45%)`}` }, v.type === "personal" ? icon("lock") : (v.name || "?").charAt(0).toUpperCase());
+}
+function filterTitle() {
+  if (state.filter === "all") return "All items";
+  if (state.filter === "fav") return "Favorites";
+  if (state.filter.startsWith("cat:")) return CATS.find((c) => c[0] === state.filter.slice(4))?.[1] || "Items";
+  return fv.vault(state.filter)?.name || "Vault";
+}
+function sidebar() {
+  const nav = el("nav", { class: "nav" });
+  const link = (label, ic, on, click, count, extra) => el("a", { class: on ? "on" : "", onclick: click }, typeof ic === "string" ? icon(ic) : ic, el("span", { class: "grow" }, label), extra || null, count !== undefined ? el("span", { class: "count" }, count) : null);
+  const isF = (f) => state.view === "items" && state.filter === f;
+  nav.append(
+    link("All items", "all", isF("all"), () => go("items", { filter: "all", selected: null }), fv.items.length),
+    link("Favorites", "star", isF("fav"), () => go("items", { filter: "fav", selected: null }), fv.items.filter((i) => i.favorite).length),
+    el("h4", {}, "Categories"),
+    ...CATS.map(([k, label, ic]) => link(label, ic, isF("cat:" + k), () => go("items", { filter: "cat:" + k, selected: null }), fv.items.filter((i) => (i.type || "login") === k).length)),
+    el("h4", {}, "Vaults"),
+    ...fv.vaults.map((v) => link(v.name, vaultIco(v), isF(v.vaultId), () => go("items", { filter: v.vaultId, selected: null }),
+      fv.items.filter((i) => i.vaultId === v.vaultId).length, v.status === "lost" || v.status === "error" ? el("span", { class: "dot danger", title: v.error || "" }) : null)),
+    el("a", { onclick: newVaultDialog, class: "faint" }, icon("plus"), "New shared vault"),
+    el("a", { onclick: joinVaultDialog, class: "faint" }, icon("join"), "Open a shared vault"),
+    el("h4", {}, "Tools"),
+    link("Watchtower", "shield", state.view === "watchtower", () => go("watchtower")),
+    link("Password generator", "dice", state.view === "generator", () => go("generator")),
+    link("Family & recovery", "users", state.view === "family", () => go("family")),
+    link("Settings", "gear", state.view === "settings", () => go("settings")));
+  return el("aside", { class: "sidebar" }, brand(), nav,
+    el("div", { class: "sidebar-sync" }, syncChip()),
+    el("div", { class: "me" }, avatar(fv.me.name), el("div", { class: "grow" }, el("div", { style: "font-weight:600;font-size:14px" }, fv.me.name), el("div", { class: "small muted" }, fv.me.email)),
+      el("button", { class: "icon-btn", title: "Lock", onclick: () => lockApp() }, icon("lock"))));
+}
+function tabbar() {
+  const t = (label, ic, view) => el("a", { class: state.view === view ? "on" : "", onclick: () => go(view) }, icon(ic), label);
+  return el("nav", { class: "tabbar" }, t("Items", "all", "items"), t("Generator", "dice", "generator"), t("Watchtower", "shield", "watchtower"), t("Family", "users", "family"), t("Settings", "gear", "settings"));
+}
+
+function listPane() {
+  const list = el("div", { class: "list" });
+  const v = fv.vault(state.filter);
+  const countEl = el("span", { class: "small faint" });
+  const row = (i) => el("div", { class: "item-row" + (sel(i) ? " on" : ""), onclick: () => { state.selected = { id: i.id, vaultId: i.vaultId }; state.editing = null; state.showDetail = true; render(); } },
+    tile(i.title), el("div", { class: "grow" }, el("div", { class: "t" }, i.favorite ? "★ " : "", i.title || "(untitled)"),
+      el("div", { class: "s" }, i.type === "note" ? "Secure note" : i.type === "card" ? "Card •••• " + (i.cardNumber || "").slice(-4) : i.username || i.url || "", v ? "" : ` · ${vaultName(i.vaultId)}`)),
+    i.unsynced ? el("span", { class: "dot warn", title: "Not synced yet" }) : null);
+  const fill = () => {
+    const items = filteredItems();
+    countEl.textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
+    if (!items.length) return list.replaceChildren(el("div", { class: "empty" }, icon("key"), el("p", {}, state.q ? "No matches." : "Nothing here yet."), !state.q && (!v || v.status !== "lost") ? el("button", { class: "btn primary", onclick: () => newItem() }, "Add an item") : null));
+    const out = []; let letter = null;
+    for (const i of items) {
+      const L = /[a-z]/i.test((i.title || "#")[0]) ? i.title[0].toUpperCase() : "#";
+      if (L !== letter && !state.q) { letter = L; out.push(el("div", { class: "letter" }, L)); }
+      out.push(row(i));
+    }
+    list.replaceChildren(...out);
+  };
+  const search = el("input", { type: "search", placeholder: "Search", value: state.q, "aria-label": "Search items" });
+  search.addEventListener("input", () => { state.q = search.value; fill(); });
+  const vsel = el("select", { class: "vault-select", "aria-label": "Vault", onchange: (e) => { state.filter = e.target.value; render(); } },
+    el("option", { value: "all" }, "All items"), el("option", { value: "fav" }, "Favorites"), ...fv.vaults.map((x) => el("option", { value: x.vaultId }, x.name)));
+  vsel.value = state.filter;
+  const head = el("div", { class: "list-head" }, vsel, search,
+    v ? el("button", { class: "icon-btn", title: "Vault settings", onclick: () => vaultDialog(v.vaultId) }, icon("dots")) : null,
+    el("button", { class: "btn primary sm", title: "New item", onclick: () => newItem() }, icon("plus")));
+  const banner = v && v.type === "shared" ? vaultBanner(v) : null;
+  const chips = el("div", { class: "cat-chips" }, [["all", "All"], ["fav", "Favorites"], ...CATS.map(([k, label]) => ["cat:" + k, label])].map(([f, label]) =>
+    el("button", { class: state.filter === f ? "on" : "", onclick: () => { state.filter = f; render(); } }, label)));
+  fill();
+  return el("section", { class: "list-pane" }, head, chips, el("div", { class: "list-title" }, el("h3", {}, filterTitle()), countEl), banner, list, el("div", { class: "mobile-sync" }, syncChip()),
+    !v || v.status !== "lost" ? el("button", { class: "fab", "aria-label": "New item", onclick: () => newItem() }, icon("plus")) : null);
+}
+function vaultBanner(v) {
+  if (v.status === "lost") return el("div", { class: "warnbox small banner" }, el("div", {}, v.error || "You no longer have access to this vault."),
+    el("div", { class: "row", style: "margin-top:6px" }, el("button", { class: "btn sm", onclick: async () => { await fv.keepCopy(v.vaultId); toast("Saved a copy you own"); go("items", { filter: "all" }); } }, "Keep my copy"),
+      el("button", { class: "btn sm", onclick: async () => { await fv.leaveVault(v.vaultId); go("items", { filter: "all" }); } }, "Remove")));
+  if (v.status === "error") return el("div", { class: "error small banner" }, v.error || "Sync problem");
+  return el("div", { class: "note small banner" }, v.isOwner ? `You own this vault · shared with ${v.members.length - 1} ${v.members.length === 2 ? "person" : "people"}` : `Owned by ${v.owner.name} · everyone here can view and edit`,
+    !v.isOwner && v.integrity !== "verified" ? el("span", { class: "pill warn", style: "margin-left:6px" }, "Owner not verified") : null);
+}
+
+function newItem(type) {
+  type = type || (state.filter.startsWith("cat:") ? state.filter.slice(4) : "login");
+  const ok = writableVaults();
+  const vaultId = ok.some((v) => v.vaultId === state.filter) ? state.filter : ok[0]?.vaultId;
+  state.editing = { vaultId, type, title: "", username: "", password: type === "login" ? C.generatePassword({ length: 20 }) : "", url: "", notes: "", totp: "" };
+  state.selected = null; state.showDetail = true; render();
+}
+
+let totpTimer = null;
+function detailPane() {
+  clearInterval(totpTimer);
+  const pane = el("section", { class: "detail" }); const inner = el("div", { class: "detail-inner" }); pane.append(inner);
+  const back = el("button", { class: "icon-btn mobile-only", onclick: () => { state.showDetail = false; state.editing = null; render(); } }, icon("back"));
+  if (state.editing) { inner.append(back, editor(state.editing)); return pane; }
+  const it = fv.items.find(sel);
+  if (!it) {
+    inner.append(el("div", { class: "empty", style: "margin-top:12vh" }, el("span", { style: "color:var(--accent)" }, icon("logo")), el("p", {}, "Select an item, or add a new one."),
+      el("div", { class: "row", style: "justify-content:center;flex-wrap:wrap" }, el("button", { class: "btn", onclick: () => newItem("login") }, icon("key"), "Login"),
+        el("button", { class: "btn", onclick: () => newItem("note") }, icon("note"), "Secure note"), el("button", { class: "btn", onclick: () => newItem("card") }, icon("card"), "Card"))));
+    return pane;
+  }
+  const field = (label, value, { secret = false, link = false } = {}) => {
+    if (!value) return null;
+    let shown = !secret;
+    const val = el("div", { class: "val" + (secret ? " pw" : "") }, secret ? "••••••••••••" : value);
+    const actions = el("div", { class: "actions" });
+    if (secret) { const b = el("button", { class: "icon-btn", title: "Reveal", onclick: () => { shown = !shown; val.textContent = shown ? value : "••••••••••••"; b.replaceChildren(icon(shown ? "eyeoff" : "eye")); } }, icon("eye")); actions.append(b); }
+    if (link) actions.append(el("button", { class: "icon-btn", title: "Open", onclick: () => window.open(/^https?:\/\//.test(value) ? value : "https://" + value, "_blank", "noopener,noreferrer") }, icon("open")));
+    actions.append(el("button", { class: "icon-btn", title: "Copy", onclick: () => copy(value, `${label} copied`) }, icon("copy")));
+    return el("div", { class: "f" }, el("div", { class: "grow" }, el("div", { class: "lbl" }, label), val), actions);
+  };
+  const totpBox = it.totp ? el("div", { class: "f" }) : null;
+  if (totpBox) {
+    const tick = async () => {
+      try {
+        const t = await C.totp(it.totp); const circ = 2 * Math.PI * 9;
+        const ring = document.createElementNS("http://www.w3.org/2000/svg", "svg"); ring.setAttribute("viewBox", "0 0 22 22"); ring.setAttribute("class", "ring");
+        ring.innerHTML = `<circle cx="11" cy="11" r="9" fill="none" stroke="var(--line)" stroke-width="2.5"/><circle cx="11" cy="11" r="9" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="${circ}" stroke-dashoffset="${circ * (1 - t.remaining / t.period)}" transform="rotate(-90 11 11)"/>`;
+        totpBox.replaceChildren(el("div", { class: "grow" }, el("div", { class: "lbl" }, "One-time password"), el("div", { class: "totp-code" }, t.code.slice(0, 3) + " " + t.code.slice(3))), ring,
+          el("div", { class: "actions" }, el("button", { class: "icon-btn", title: "Copy", onclick: () => copy(t.code, "Code copied") }, icon("copy"))));
+      } catch { totpBox.replaceChildren(el("div", { class: "lbl" }, "One-time password: invalid secret")); }
+    };
+    tick(); totpTimer = setInterval(tick, 1000);
+  }
+  const vault = fv.vault(it.vaultId);
+  const canEdit = vault && vault.status !== "lost";
+  const fields = el("div", { class: "fields" },
+    field("Username", it.username), field("Password", it.password, { secret: true }), totpBox, field("Website", it.url, { link: true }),
+    field("Cardholder", it.cardholder), field("Card number", it.cardNumber, { secret: true }), field("Expiry", it.expiry), field("Security code", it.cvv, { secret: true }), field("PIN", it.pin, { secret: true }));
+  inner.append(...[
+    el("div", { class: "row" }, back, el("div", { class: "grow" }),
+      canEdit ? el("button", { class: "icon-btn", title: it.favorite ? "Unfavorite" : "Favorite", onclick: async () => { await fv.saveItem({ ...it, favorite: !it.favorite }); render(); syncSoon(); } }, icon("star")) : null,
+      canEdit ? el("button", { class: "btn sm", onclick: () => { state.editing = { ...it }; render(); } }, icon("edit"), "Edit") : null),
+    el("div", { class: "detail-head" }, tile(it.title), el("div", { class: "grow" }, el("h2", {}, it.title || "(untitled)"),
+      el("div", { class: "row", style: "margin-top:4px;flex-wrap:wrap" }, el("span", { class: "pill accent" }, vault?.type === "personal" ? "🔒 " : "Shared · ", vault?.name || ""),
+        it.unsynced ? el("span", { class: "pill warn" }, "Not synced yet") : null,
+        it.password && C.strength(it.password).score < 2 ? el("span", { class: "pill danger" }, "Weak password") : null,
+        it.password && fv.items.some((o) => !(o.id === it.id && o.vaultId === it.vaultId) && o.password === it.password) ? el("span", { class: "pill warn" }, "Reused password") : null))),
+    fields.children.length ? fields : null,
+    it.notes ? el("div", {}, el("div", { class: "section-title" }, "Notes"), el("div", { class: "card", style: "white-space:pre-wrap;word-break:break-word" }, it.notes)) : null,
+    it.passwordHistory?.length ? el("details", {}, el("summary", { class: "section-title", style: "cursor:pointer" }, `Password history (${it.passwordHistory.length})`),
+      el("div", { class: "fields" }, it.passwordHistory.map((h) => field(fmtDate(h.changedAt), h.password, { secret: true })))) : null,
+    el("div", { class: "meta" }, `Last edited ${fmtDate(it.modifiedAt)} by ${fv.memberName(it.modifiedBy)} · Created ${fmtDate(it.createdAt)}`),
+    canEdit ? el("div", { class: "row", style: "margin-top:18px" }, el("button", { class: "btn danger sm", onclick: async () => {
+      if (await confirmDialog("Delete item?", vault.type === "shared" ? `"${it.title}" will be deleted for everyone in "${vault.name}".` : `Delete "${it.title}"?`, "Delete")) {
+        await fv.deleteItem(it.vaultId, it.id); state.selected = null; state.showDetail = false; render(); toast("Deleted"); syncSoon();
+      }
+    } }, icon("trash"), "Delete")) : null].filter(Boolean));
+  return pane;
+}
+
+function editor(draft) {
+  const isNew = !draft.id;
+  const inp = (key, props = {}) => { const { tag, ...rest } = props; const i = el(tag || "input", { ...(tag ? {} : { type: "text" }), value: draft[key] || "", ...rest }); i.addEventListener("input", () => { draft[key] = i.value; }); return i; };
+  const type = el("select", { onchange: (e) => { draft.type = e.target.value; render(); } }, el("option", { value: "login" }, "Login"), el("option", { value: "note" }, "Secure note"), el("option", { value: "card" }, "Credit card"));
+  type.value = draft.type || "login";
+  const vsel = el("select", { onchange: (e) => { draft.vaultId = e.target.value; } }, ...writableVaults().map((v) => el("option", { value: v.vaultId }, v.name)));
+  vsel.value = draft.vaultId;
+  const pw = passwordField({ value: draft.password || "", autocomplete: "new-password" }); pw.input.type = "text"; pw.input.classList.add("mono");
+  pw.input.addEventListener("input", () => { draft.password = pw.input.value; });
+  const err = el("div", { class: "error hidden" });
+  const t = draft.type || "login";
+  const form = el("form", { class: "stack" },
+    el("h2", { style: "margin:4px 0 8px" }, isNew ? "New item" : "Edit item"),
+    el("div", { class: "row" }, el("div", { class: "grow" }, lab("Type", type)), el("div", { class: "grow" }, lab("Vault", vsel))),
+    lab("Title", inp("title", { required: true, placeholder: t === "login" ? "e.g. Netflix" : "" })),
+    t === "login" ? [
+      lab("Username or email", inp("username", { autocomplete: "off" })),
+      lab("Password", el("div", { class: "row" }, el("div", { class: "grow" }, pw.node),
+        el("button", { type: "button", class: "btn", title: "Generate", onclick: () => { pw.input.value = C.generatePassword({ length: 20 }); draft.password = pw.input.value; pw.input.dispatchEvent(new Event("input")); } }, icon("dice"))), strengthBar(pw.input)),
+      lab("Website", inp("url", { type: "url", placeholder: "https://example.com", inputmode: "url" })),
+      lab("One-time password secret (optional)", inp("totp", { class: "mono", placeholder: "otpauth://… or base32 secret", autocomplete: "off" })),
+    ] : null,
+    t === "card" ? [
+      lab("Cardholder name", inp("cardholder")), lab("Card number", inp("cardNumber", { inputmode: "numeric", class: "mono", autocomplete: "off" })),
+      el("div", { class: "row" }, el("div", { class: "grow" }, lab("Expiry (MM/YY)", inp("expiry"))), el("div", { class: "grow" }, lab("Security code", inp("cvv", { class: "mono", autocomplete: "off" }))), el("div", { class: "grow" }, lab("PIN", inp("pin", { class: "mono", autocomplete: "off" })))),
+    ] : null,
+    lab("Notes", inp("notes", { tag: "textarea", rows: t === "note" ? 10 : 4 })),
+    err,
+    el("div", { class: "row" }, el("button", { type: "submit", class: "btn primary" }, "Save"),
+      el("button", { type: "button", class: "btn", onclick: () => { state.editing = null; if (isNew) state.showDetail = false; render(); } }, "Cancel")));
+  formHandler(form, err, async () => {
+    if (!draft.title?.trim()) throw new Error("Please add a title");
+    const prevVault = state.selected?.vaultId;
+    const saved = await fv.saveItem({ ...draft, title: draft.title.trim() });
+    toast(prevVault && prevVault !== draft.vaultId ? `Moved to ${vaultName(draft.vaultId)}` : "Saved");
+    state.editing = null; state.selected = { id: saved.id, vaultId: saved.vaultId }; render(); syncSoon();
+  });
+  return form;
+}
+
+// ---------------- shared vaults ----------------
+function contactChecklist(excludeIds = []) {
+  const boxes = fv.contacts.filter((c) => !excludeIds.includes(c.accountId)).map((c) => ({ c, box: el("input", { type: "checkbox" }) }));
+  return {
+    boxes, chosen: () => boxes.filter((b) => b.box.checked).map((b) => b.c.accountId),
+    node: boxes.length ? el("div", { class: "stack" }, boxes.map(({ c, box }) => el("label", { class: "check" }, box, avatar(c.name), el("div", {}, el("div", {}, c.name, c.verified ? el("span", { class: "pill accent", style: "margin-left:6px" }, "verified") : null), el("div", { class: "small muted" }, c.email)))))
+      : el("div", { class: "note small" }, "No family contacts yet. Add people under Family & recovery by exchanging contact cards."),
+  };
+}
+async function newVaultDialog() {
+  const name = el("input", { type: "text", placeholder: "e.g. Family, Streaming, Kids' school" });
+  const list = contactChecklist();
+  await dialog("New shared vault", el("div", { class: "stack" }, lab("Vault name", name), el("div", { class: "field" }, el("span", { class: "small muted" }, "Share with (they can view and edit)"), list.node),
+    el("div", { class: "small faint" }, "The vault is stored in your Google Drive. You stay the owner: only you can add or remove people.")),
+    [{ label: "Cancel" }, { label: "Create vault", cls: "primary", onClick: async () => {
+      if (!name.value.trim()) { toast("Name the vault"); return false; }
+      try {
+        const id = await fv.createSharedVault(name.value.trim(), list.chosen());
+        go("items", { filter: id });
+        if (list.chosen().length) setTimeout(() => shareInstructions(id), 50); else toast("Vault created");
+      } catch (e) { toast(errMsg(e)); return false; }
+    } }]);
+}
+function shareInstructions(vaultId) {
+  const v = fv.vault(vaultId);
+  return dialog("Tell your family", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, `"${v.name}" is now shared in Google Drive. Each person opens it once: in FamVault, tap "Open a shared vault" and scan or paste this code.`),
+    codeBox(fv.inviteCode(vaultId), "Invite code"), el("p", { class: "small muted", style: "margin:0" }, "The code only works for people you added — it doesn't contain any passwords.")), [{ label: "Done", cls: "primary" }]);
+}
+async function joinVaultDialog() {
+  const code = codeInput("Paste the invite code (starts with FVI1.)");
+  await dialog("Open a shared vault", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Someone in your family shared a vault with you. Scan or paste the invite code they showed you."), code.node,
+    auth.mode === "google" ? el("p", { class: "small muted", style: "margin:0" }, "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file.") : null),
+  [{ label: "Cancel" }, { label: "Open vault", cls: "primary", onClick: async () => {
+    try {
+      let fileId = null;
+      if (code.ta.value.trim()) fileId = fv.parseInvite(code.ta.value).fileId;
+      fileId = await auth.pickVaultFile(fileId);
+      const vid = await fv.joinSharedVault(fileId);
+      go("items", { filter: vid }); toast(`Opened "${vaultName(vid)}"`);
+    } catch (e) { toast(errMsg(e)); return false; }
+  } }]);
+}
+
+async function vaultDialog(vaultId) {
+  const v = fv.vault(vaultId); if (!v) return;
+  if (v.type === "personal") return dialog("Personal vault", el("p", {}, "Only you can see items in your personal vault. It's stored encrypted in your own Google Drive. To share items, create a shared vault and move them there."), [{ label: "OK", cls: "primary" }]);
+  const refresh = () => { closeDialogs(); render(); vaultDialog(vaultId); };
+  const act = async (fn, msg) => { try { await fn(); toast(msg); refresh(); } catch (e) { toast(errMsg(e)); } };
+  if (!v.isOwner) {
+    return dialog(v.name, el("div", { class: "stack" },
+      el("div", { class: "member" }, avatar(v.owner.name), el("div", { class: "grow" }, el("b", {}, v.owner.name), el("div", { class: "small muted" }, `Owner · ${v.owner.email}`)),
+        el("span", { class: "pill " + (v.integrity === "verified" ? "accent" : "warn") }, v.integrity === "verified" ? "verified" : v.integrity === "known" ? "not verified" : "not in contacts")),
+      v.integrity !== "verified" ? el("div", { class: "small muted" }, "To verify the owner, compare key fingerprints in person under Family & recovery.") : null,
+      el("div", { class: "section-title" }, `Members (${v.members.length})`), v.members.map((m) => el("div", { class: "small" }, m.name, m.role === "owner" ? " (owner)" : "", m.accountId === fv.me.accountId ? " (you)" : "")),
+      el("p", { class: "small muted" }, "You can view and edit everything here. Only the owner can add or remove people."),
+      el("button", { class: "btn sm danger", onclick: async () => {
+        if (await confirmDialog("Leave vault?", `"${v.name}" will be removed from your devices. Ask ${v.owner.name} to remove you too.`, "Leave")) { await fv.leaveVault(vaultId); closeDialogs(); go("items", { filter: "all" }); }
+      } }, "Leave this vault")), [{ label: "Close" }]);
+  }
+  const name = el("input", { type: "text", value: v.name });
+  const add = contactChecklist(v.members.map((m) => m.accountId));
+  const body = el("div", { class: "stack" },
+    lab("Name", el("div", { class: "row" }, el("div", { class: "grow" }, name), el("button", { class: "btn sm", onclick: () => act(() => fv.renameVault(vaultId, name.value.trim()), "Renamed") }, "Rename"))),
+    el("div", { class: "section-title" }, "People with access"),
+    ...v.members.map((m) => el("div", { class: "member" }, avatar(m.name), el("div", { class: "grow" }, el("div", {}, m.name, m.accountId === fv.me.accountId ? " (you, owner)" : ""), el("div", { class: "small muted" }, m.email)),
+      m.accountId !== fv.me.accountId ? el("button", { class: "btn sm danger", onclick: async () => {
+        if (await confirmDialog("Remove from vault?", `${m.name} loses access to "${v.name}", and the vault switches to a new key so new changes are hidden from them. They may still remember passwords they saw — change important ones.`, "Remove")) await act(() => fv.removeMember(vaultId, m.accountId), `${m.name} removed`);
+      } }, "Remove") : null)),
+    add.boxes.length ? [el("div", { class: "section-title" }, "Add people"), add.node,
+      el("button", { class: "btn sm primary", onclick: async () => { const ids = add.chosen(); if (!ids.length) return; try { for (const id of ids) await fv.addMember(vaultId, id); closeDialogs(); render(); shareInstructions(vaultId); } catch (e) { toast(errMsg(e)); } } }, "Add selected")] : null,
+    el("div", { class: "section-title" }, "Invite code"), el("button", { class: "btn sm", onclick: () => { closeDialogs(); shareInstructions(vaultId); } }, icon("qr"), "Show invite code"),
+    el("div", { class: "section-title" }, "Danger zone"),
+    el("button", { class: "btn sm danger", onclick: async () => {
+      if (await confirmDialog("Delete vault?", `"${v.name}" and its ${fv.items.filter((i) => i.vaultId === vaultId).length} items will be deleted from your Google Drive. Members can keep their own copy.`, "Delete vault")) {
+        try { await fv.deleteVault(vaultId); closeDialogs(); go("items", { filter: "all" }); toast("Vault deleted"); } catch (e) { toast(errMsg(e)); }
+      }
+    } }, icon("trash"), "Delete vault"));
+  await dialog(`${v.name} — sharing`, body, [{ label: "Close" }]);
+}
+
+// ---------------- generator ----------------
+function generatorPage() {
+  const opts = { length: 20, upper: true, lower: true, digits: true, symbols: true };
+  const out = el("div", { class: "gen-out" }); const lenLbl = el("span", { class: "mono" }); const sbar = el("div");
+  const regen = () => { out.textContent = C.generatePassword(opts); lenLbl.textContent = opts.length; const s = C.strength(out.textContent); sbar.replaceChildren(el("span", { class: "pill accent" }, `${s.label} · ${s.bits} bits`)); };
+  const range = el("input", { type: "range", min: 8, max: 64, value: 20, oninput: (e) => { opts.length = +e.target.value; regen(); } });
+  const tog = (k, label) => el("label", { class: "check" }, el("input", { type: "checkbox", checked: opts[k], onchange: (e) => { opts[k] = e.target.checked; regen(); } }), label);
+  regen();
+  return el("div", { class: "page-inner stack" }, el("h2", {}, "Password generator"), el("p", { class: "muted", style: "margin:0" }, "Generated on your device with a cryptographic random source."),
+    out, sbar, el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => copy(out.textContent, "Password copied") }, icon("copy"), "Copy"), el("button", { class: "btn", onclick: regen }, icon("refresh"), "New")),
+    el("div", { class: "card stack" }, el("div", { class: "row" }, el("span", { class: "grow" }, "Length"), lenLbl), range,
+      el("div", { class: "row", style: "flex-wrap:wrap;gap:18px" }, tog("upper", "A–Z"), tog("lower", "a–z"), tog("digits", "0–9"), tog("symbols", "!@#"))));
+}
+
+// ---------------- watchtower ----------------
+function watchtowerPage() {
+  const logins = fv.items.filter((i) => i.password);
+  const weak = logins.filter((i) => C.strength(i.password).score < 2);
+  const counts = new Map(); logins.forEach((i) => counts.set(i.password, (counts.get(i.password) || 0) + 1));
+  const reused = logins.filter((i) => counts.get(i.password) > 1);
+  const insecure = fv.items.filter((i) => /^http:\/\//i.test(i.url || ""));
+  const old = logins.filter((i) => Date.now() - (i.modifiedAt || i.createdAt || Date.now()) > 365 * 864e5);
+  const group = (title, desc, items, pill) => el("div", { class: "card" }, el("div", { class: "row" }, el("b", { class: "grow" }, title), el("span", { class: "pill " + (items.length ? pill : "") }, items.length)),
+    el("div", { class: "small muted" }, desc), items.length ? el("div", { style: "margin-top:8px" }, items.map((i) => el("div", { class: "item-row", onclick: () => go("items", { filter: "all", selected: { id: i.id, vaultId: i.vaultId }, showDetail: true }) }, tile(i.title), el("div", { class: "grow" }, el("div", { class: "t" }, i.title), el("div", { class: "s" }, vaultName(i.vaultId)))))) : null);
+  const score = logins.length ? Math.round(100 * (1 - new Set([...weak, ...reused]).size / logins.length)) : 100;
+  return el("div", { class: "page-inner stack" }, el("h2", {}, "Watchtower"),
+    el("p", { class: "muted", style: "margin:0" }, "Checks run on this device; nothing is sent anywhere."),
+    el("div", { class: "card row" }, el("div", { style: `font-size:34px;font-weight:800;color:${score > 80 ? "var(--ok)" : score > 50 ? "var(--warn)" : "var(--danger)"}` }, score), el("div", { class: "grow" }, el("b", {}, "Security score"), el("div", { class: "small muted" }, `${logins.length} passwords checked`))),
+    group("Weak passwords", "Easy to guess. Replace them with generated ones.", weak, "danger"),
+    group("Reused passwords", "If one site leaks, the others are at risk.", reused, "warn"),
+    group("Unsecured websites", "These sites use http:// instead of https://.", insecure, "warn"),
+    group("Not changed in a year", "Consider rotating important ones.", old, ""));
+}
+
+// ---------------- family: contacts, recovery helpers, helping others ----------------
+function familyPage() {
+  const page = el("div", { class: "page-inner stack" }, el("h2", {}, "Family & recovery"));
+  const fpEl = el("span", { class: "mono" });
+  C.accountFingerprint(fv.me.publicKey, fv.me.signPublicKey).then((f) => { fpEl.textContent = f; });
+
+  page.append(el("div", { class: "card stack" }, el("b", {}, "My contact card"),
+    el("div", { class: "small muted" }, "Family members add you by scanning this. It holds only your name, email and public keys — nothing secret."),
+    el("div", { class: "small" }, "My key fingerprint: ", fpEl),
+    el("details", {}, el("summary", { class: "btn sm", style: "display:inline-flex" }, icon("qr"), "Show my card"), el("div", { style: "margin-top:10px" }, codeBox(fv.myCard(), "Contact card")))));
+
+  const card = codeInput("Paste their contact card (starts with FVC1.)");
+  const addErr = el("div", { class: "error hidden" });
+  page.append(el("div", { class: "card stack" }, el("b", {}, "Add a family member"), card.node, addErr,
+    el("button", { class: "btn sm primary", onclick: async () => {
+      addErr.classList.add("hidden");
+      try { const c = await fv.addContact(card.ta.value); toast(`Added ${c.name}`); render(); verifyDialog(c.accountId); }
+      catch (e) { addErr.textContent = errMsg(e); addErr.classList.remove("hidden"); }
+    } }, "Add contact")));
+
+  page.append(el("div", { class: "section-title" }, `Contacts (${fv.contacts.length})`));
+  if (!fv.contacts.length) page.append(el("div", { class: "note small" }, "No contacts yet. Exchange contact cards with family members to share vaults and set up recovery."));
+  for (const c of fv.contacts) {
+    page.append(el("div", { class: "card member" }, avatar(c.name), el("div", { class: "grow" },
+      el("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, el("b", {}, c.name), c.verified ? el("span", { class: "pill accent" }, "verified") : el("span", { class: "pill warn" }, "not verified")),
+      el("div", { class: "small muted" }, c.email), el("div", { class: "small mono faint" }, c.fingerprint)),
+      el("div", { class: "row" }, !c.verified ? el("button", { class: "btn sm", onclick: () => verifyDialog(c.accountId) }, "Verify") : null,
+        el("button", { class: "icon-btn", title: "Remove contact", onclick: async () => { if (await confirmDialog("Remove contact?", `Remove ${c.name} from your contacts?`, "Remove")) { try { await fv.removeContact(c.accountId); render(); syncSoon(); } catch (e) { toast(errMsg(e)); } } } }, icon("trash")))));
+  }
+
+  // recovery helpers
+  const rec = fv.recovery;
+  const recCard = el("div", { class: "card stack" }, el("b", {}, "My recovery helpers"));
+  if (rec) {
+    recCard.append(el("div", { class: "small" }, `Any ${rec.threshold} of these ${rec.helpers.length} can help you back in if you forget your master password:`),
+      ...rec.helpers.map((h) => el("div", { class: "row small" }, avatar(h.name), el("span", { class: "grow" }, h.name), el("span", { class: "mono faint" }, h.fingerprint))),
+      el("div", { class: "small muted" }, "Each helper holds only a piece of a key. They can't see your vault, even together, without access to your Google account."),
+      el("div", { class: "row" }, el("button", { class: "btn sm", onclick: recoverySetupDialog }, "Change helpers"),
+        el("button", { class: "btn sm danger", onclick: async () => { if (await confirmDialog("Turn off family recovery?", "If you forget your master password, nobody will be able to help you back in.", "Turn off")) { await fv.disableRecovery(); render(); } } }, "Turn off")));
+  } else {
+    recCard.append(el("div", { class: "warnbox small" }, "Not set up. If you forget your master password, you'll lose access to your vaults."),
+      el("button", { class: "btn sm primary", onclick: recoverySetupDialog }, "Choose recovery helpers"));
+  }
+  page.append(el("div", { class: "section-title" }, "Recovery"), recCard);
+
+  page.append(el("div", { class: "card stack" }, el("b", {}, "Help someone recover"),
+    el("div", { class: "small muted" }, "If a family member forgot their password, they'll show you a request code. Do this in person or on a call where you can see them."),
+    el("button", { class: "btn sm", onclick: helpRecoverDialog }, "Scan or paste their request")));
+  return page;
+}
+
+async function verifyDialog(accountId) {
+  const c = fv.contacts.find((x) => x.accountId === accountId); if (!c) return;
+  const mine = await C.accountFingerprint(fv.me.publicKey, fv.me.signPublicKey);
+  const ok = await dialog(`Verify ${c.name}`, el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, `Ask ${c.name} to open Family & recovery and read out their key fingerprint. It should be:`),
+    el("div", { class: "secret-key" }, c.fingerprint),
+    el("p", { class: "small muted", style: "margin:0" }, `Yours, for them to check: `, el("span", { class: "mono" }, mine)),
+    el("p", { class: "small muted", style: "margin:0" }, "Matching fingerprints prove nobody swapped the card on the way.")),
+    [{ label: "Later", value: false }, { label: "They match", cls: "primary", value: true }]);
+  if (ok) { await fv.setContactVerified(accountId, true); render(); syncSoon(); toast(`${c.name} verified`); }
+}
+
+async function recoverySetupDialog() {
+  const list = contactChecklist();
+  const thr = el("select", {});
+  const fillThr = () => { const n = Math.max(1, list.chosen().length); thr.replaceChildren(...Array.from({ length: n }, (_, i) => el("option", { value: i + 1 }, `${i + 1} of ${n}`))); thr.value = String(Math.min(2, n)); };
+  list.boxes.forEach((b) => b.box.addEventListener("change", fillThr)); fillThr();
+  await dialog("Recovery helpers", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Pick family members you trust. If you forget your password, they scan a code on your phone to help you set a new one."), list.node,
+    lab("How many helpers must agree", thr),
+    el("div", { class: "small muted" }, "2 or more is safer: no single person can help someone else get into your account.")),
+  [{ label: "Cancel" }, { label: "Save", cls: "primary", onClick: async () => {
+    const ids = list.chosen(); if (!ids.length) { toast("Pick at least one helper"); return false; }
+    try { await fv.setupRecovery(ids, parseInt(thr.value, 10)); render(); toast("Recovery helpers saved"); } catch (e) { toast(errMsg(e)); return false; }
+  } }]);
+}
+
+async function helpRecoverDialog() {
+  const req = codeInput("Paste their request code (starts with FVQ1.)");
+  const out = el("div");
+  await dialog("Help someone recover", el("div", { class: "stack" }, req.node, out), [{ label: "Close" }, { label: "Continue", cls: "primary", onClick: async () => {
+    try {
+      const who = await fv.describeRecoveryRequest(req.ta.value);
+      const sure = await confirmDialog(`Help ${who.name}?`, `${who.name} is asking for your help to get back into FamVault. Only continue if you're with them (or on a call you trust) and they asked you.${who.isContact ? "" : " Warning: they're not in your contacts."}`, "Yes, help them", false);
+      if (!sure) return false;
+      const reply = await fv.answerRecoveryRequest(req.ta.value);
+      out.replaceChildren(el("p", { class: "small", style: "margin:0" }, `Show this to ${who.name} — they scan it on their screen:`), codeBox(reply, "Reply"));
+      return false;
+    } catch (e) { toast(errMsg(e)); return false; }
+  } }]);
+}
+
+// ---------------- settings ----------------
+function settingsPage() {
+  const autolock = el("select", { onchange: (e) => { prefs.autolockMin = +e.target.value; savePrefs(); toast("Saved"); } }, [1, 5, 10, 30, 60, 240].map((n) => el("option", { value: n }, n < 60 ? `${n} minute${n > 1 ? "s" : ""}` : `${n / 60} hour${n > 60 ? "s" : ""}`)));
+  autolock.value = prefs.autolockMin;
+  const importVault = el("select", {}, writableVaults().map((v) => el("option", { value: v.vaultId }, v.name)));
+  const file = el("input", { type: "file", accept: ".csv,text/csv", class: "hidden", onchange: async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const n = await fv.importCsv(await f.text(), importVault.value); toast(`Imported ${n} items`); render(); syncSoon(); } catch (err) { toast(errMsg(err)); }
+  } });
+  return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
+    el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted" }, `Google Drive: ${fv.me.email}`))),
+      el("div", { class: "row", style: "flex-wrap:wrap" },
+        el("button", { class: "btn sm", onclick: async () => download("FamVault-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
+        el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
+        el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
+    el("div", { class: "card stack" }, el("b", {}, "Security"), lab("Lock automatically after", autolock),
+      el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
+        el("button", { class: "btn sm danger", onclick: async () => {
+          if (await confirmDialog("Remove FamVault from this device?", "Deletes the encrypted copy and Secret Key from this browser and disconnects Google Drive. Your vaults stay in Drive and on your other devices. Unsynced changes made here will be lost.", "Remove from device")) {
+            auth.signOut(); await fv.forgetDevice(); location.reload();
+          }
+        } }, "Remove from this device"))),
+    el("div", { class: "card stack" }, el("b", {}, "Moving to a new phone"),
+      el("div", { class: "small muted" }, "Everything is already backed up (encrypted) in your Google Drive. On the new phone, install FamVault, connect the same Google account, and enter your Secret Key and master password.")),
+    el("div", { class: "card stack" }, el("b", {}, "Import"), el("div", { class: "small muted" }, "Import a CSV export from 1Password, Bitwarden, Chrome or similar."),
+      el("div", { class: "row" }, el("div", { class: "grow" }, importVault), el("button", { class: "btn", onclick: () => file.click() }, "Choose CSV…"), file),
+      el("div", { class: "small warnbox" }, "Delete the CSV file after importing — it contains your passwords in plain text.")),
+    el("div", { class: "card stack" }, el("b", {}, "Export"),
+      el("div", { class: "row", style: "flex-wrap:wrap" },
+        el("button", { class: "btn sm", onclick: async () => {
+          const p = passwordField({ autocomplete: "new-password" });
+          await dialog("Encrypted export", el("div", { class: "stack" }, el("p", { style: "margin:0" }, "Choose a password to protect the export file."), p.node),
+            [{ label: "Cancel" }, { label: "Export", cls: "primary", onClick: async () => { if (p.input.value.length < 8) { toast("Use 8+ characters"); return false; } download(`famvault-export-${new Date().toISOString().slice(0, 10)}.json`, await fv.exportEncrypted(p.input.value), "application/json"); } }]);
+        } }, "Encrypted export"),
+        el("button", { class: "btn sm danger", onclick: async () => {
+          if (!(await confirmDialog("Export unencrypted CSV?", "Anyone who gets this file can read all your passwords. Only do this to move to another password manager, then delete it.", "Export CSV"))) return;
+          const rows = [["vault", "title", "url", "username", "password", "notes", "otpauth"], ...fv.exportPlain().map((i) => [i.vault, i.title, i.url, i.username, i.password, i.notes, i.totp])];
+          download("famvault-export.csv", rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n"), "text/csv");
+        } }, "Plain CSV export"))),
+    el("div", { class: "card small muted stack" }, el("b", { style: "color:var(--text)" }, "How your data is protected"),
+      el("div", {}, "Everything is encrypted on your device (AES-256-GCM) before it goes to Google Drive. Your key comes from your master password (PBKDF2, 650,000 rounds) combined with your 128-bit Secret Key. Shared vaults have their own key, sealed to each member's RSA-3072 key; the owner signs the member list. Recovery splits a key between your helpers (Shamir's secret sharing).")));
+}
+async function changePasswordDialog() {
+  const old = passwordField({ autocomplete: "current-password" });
+  const p = newPasswordFields("New master password");
+  await dialog("Change master password", el("div", { class: "stack" }, lab("Current master password", old.node), ...p.nodes,
+    el("div", { class: "small muted" }, "Your Secret Key stays the same. Your other devices will ask for the new password.")),
+    [{ label: "Cancel" }, { label: "Change password", cls: "primary", onClick: async () => {
+      try { p.check(); await fv.changePassword({ oldPassword: old.input.value, newPassword: p.a.input.value }); toast("Master password changed"); }
+      catch (e) { toast(errMsg(e)); return false; }
+    } }]);
+}
+
+// ---------------- auto-lock ----------------
+for (const ev of ["pointerdown", "keydown", "touchstart", "scroll"]) addEventListener(ev, () => { lastActivity = Date.now(); }, { passive: true, capture: true });
+setInterval(() => { if (fv.unlocked && Date.now() - lastActivity > prefs.autolockMin * 60e3) lockApp("Locked after inactivity"); }, 10000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !fv.unlocked) return;
+  if (Date.now() - lastActivity > prefs.autolockMin * 60e3) lockApp("Locked after inactivity"); else syncSoon();
+});
+
+boot().catch((e) => authShell(el("div", { class: "error", style: "margin-top:16px" }, errMsg(e))));
