@@ -1,7 +1,7 @@
 // Service worker: caches the app shell so FamVault opens offline and installs as an app.
-// Google API calls are never cached.
-const CACHE = "famvault-shell-v2";
-const SHELL = ["./", "index.html", "app.js", "core.js", "crypto.js", "drive.js", "auth.js", "store-idb.js", "config.js", "styles.css",
+// Google and Microsoft API calls are never cached.
+const CACHE = "famvault-shell-v3";
+const SHELL = ["./", "index.html", "app.js", "core.js", "crypto.js", "drive.js", "onedrive.js", "auth.js", "auth-callback.html", "auth-callback.js", "privacy.html", "store-idb.js", "config.js", "styles.css",
   "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "vendor/qrcode.js", "vendor/jsQR.js"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {

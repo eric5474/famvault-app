@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'">
+  <title>FamVault privacy policy</title>
+  <style>
+    body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #17142b; background: #fff; }
+    main { max-width: 720px; margin: 0 auto; padding: 40px 20px 60px; }
+    h1 { font-size: 32px; line-height: 1.1; } h2 { font-size: 20px; margin-top: 32px; }
+    a { color: #6a47f2; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>FamVault privacy policy</h1>
+  <p>FamVault is a family password manager that runs entirely in your browser or app. It has no server of its own and collects no data about you.</p>
+
+  <h2>What FamVault stores, and where</h2>
+  <p>Your passwords, notes, contacts and settings are encrypted on your device before anything is saved. The encrypted files are kept in the cloud account you signed up with: a private app folder in your Google Drive, or the <em>Apps/FamVault</em> folder in your Microsoft OneDrive. A full encrypted copy is also kept in your browser's storage so FamVault works offline. Nobody can decrypt them without your master password and Secret Key — not Google, not Microsoft, and not the people who publish FamVault.</p>
+
+  <h2>What FamVault can see in your Google or Microsoft account</h2>
+  <ul>
+    <li><strong>Google:</strong> your name and email, FamVault's own hidden app folder (<code>drive.appdata</code>), and only the files FamVault created or that you choose to open with it (<code>drive.file</code>). It cannot see your other Drive files, Gmail, photos or contacts.</li>
+    <li><strong>Microsoft:</strong> your name and email (<code>User.Read</code>) and FamVault's app folder (<code>Files.ReadWrite.AppFolder</code>). If you open a vault that a family member shares from their OneDrive, Microsoft asks you to allow <code>Files.ReadWrite.All</code>, because it has no narrower permission for opening shared files; FamVault only ever opens the vault files you choose.</li>
+  </ul>
+  <p>FamVault's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+  <h2>Sharing</h2>
+  <p>When you create a shared vault, FamVault shares that one encrypted file, through Google Drive or OneDrive, with the family members you pick. Their names, emails and public keys are stored in the file so their apps can check who may open it. Nothing is shared with anyone else, and nothing is sold, tracked or used for advertising.</p>
+
+  <h2>Deleting your data</h2>
+  <p>Settings → <em>Remove from this device</em> deletes the local copy. To delete everything, remove FamVault's files and app access from your Google account (Drive → Settings → Manage apps) or Microsoft account (account.microsoft.com → Privacy → Apps and services).</p>
+
+  <h2>Contact</h2>
+  <p>Questions: open an issue on the FamVault project page, or ask the person who sent you your FamVault link.</p>
+  <p><small>Last updated 25 December 2026.</small></p>
+</main>
+</body>
+</html>

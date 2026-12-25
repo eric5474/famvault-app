@@ -202,3 +202,19 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
   .tabbar a.on { color: var(--accent); }
   .auth-card { padding: 22px; border-radius: 18px; }
 }
+
+/* ---------- sign-up: Google / Microsoft ---------- */
+.pmark { width: 18px; height: 18px; flex: none; }
+.btn.provider { justify-content: flex-start; gap: 14px; padding: 12px 16px; border-radius: 12px; text-align: left; background: var(--panel); }
+.btn.provider .pmark { width: 22px; height: 22px; }
+.btn.provider .pt { display: block; font-weight: 650; font-size: 15px; }
+.btn.provider .ps { display: block; font-size: 12.5px; color: var(--muted); font-weight: 450; margin-top: 1px; }
+.btn.provider:hover { border-color: var(--accent); }
+.invite-banner { display: flex; gap: 12px; align-items: center; margin: 18px 0 4px; padding: 12px 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.signed-in { display: flex; gap: 12px; align-items: center; margin: 4px 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.signed-in .pmark { width: 22px; height: 22px; }
+.check.off { opacity: .6; cursor: default; }
+.btn.provider { white-space: normal; height: auto; }
+.btn.provider .grow { min-width: 0; }
+.auth-card { min-width: 0; }

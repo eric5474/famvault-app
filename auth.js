@@ -1,94 +1,183 @@
-// Google sign-in (access token for Drive) and the Drive file picker.
-// mode "google": real Google Identity Services + Google Picker.
-// mode "mock":   the local Drive emulator (dev/mock-drive.mjs) for testing.
+// Sign-in for the two places a FamVault can live: Google (Drive) and Microsoft (OneDrive).
+//   mode "live": Google Identity Services + Google Picker, and Microsoft sign-in (OAuth with PKCE,
+//                in a popup that comes back to auth-callback.html).
+//   mode "mock": the local emulators in dev/mock-drive.mjs, for testing.
+// Tokens are kept in sessionStorage only (gone when the browser tab closes).
 import { VAULT_MIME } from "./drive.js";
 
-export const SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file";
-const TOKEN_KEY = "famvault.token";
+export const GOOGLE_SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file";
+export const MS_SCOPES = "openid profile offline_access User.Read Files.ReadWrite.AppFolder";
+export const MS_SHARED_SCOPES = MS_SCOPES + " Files.ReadWrite.All";
+const MS_AUTHORITY = "https://login.microsoftonline.com/common/oauth2/v2.0";
 
-export class AuthNeeded extends Error { constructor() { super("Please reconnect Google Drive"); } }
+export class AuthNeeded extends Error {
+  constructor(provider, shared = false) {
+    super(provider === "microsoft" ? (shared ? "Allow FamVault to open vaults shared with you in OneDrive" : "Please sign in to Microsoft again") : "Please reconnect Google Drive");
+    this.provider = provider; this.shared = shared;
+  }
+}
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     if (document.querySelector(`script[src="${src}"]`)) return resolve();
     const s = document.createElement("script");
-    s.src = src; s.async = true; s.onload = resolve; s.onerror = () => reject(new Error("Couldn't load Google sign-in. Check your connection."));
+    s.src = src; s.async = true; s.onload = resolve; s.onerror = () => reject(new Error("Couldn't load the sign-in window. Check your connection."));
     document.head.append(s);
   });
 }
 
-export function createAuth(config) {
-  const saved = (() => { try { return JSON.parse(sessionStorage.getItem(TOKEN_KEY)); } catch { return null; } })();
-  let token = saved && saved.exp > Date.now() + 60e3 ? saved : null;
-  const keep = (t) => { token = t; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify(t)); } catch { /* */ } };
-  const forget = () => { token = null; try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* */ } };
-
-  if (config.mode === "mock") {
-    return {
-      mode: "mock",
-      hasToken: () => !!token,
-      async signIn({ email, name, hint } = {}) {
-        email = email || hint;
-        if (!email) throw new Error("Enter your Google account email");
-        const r = await (await fetch(`${config.driveBase}/mock/login`, { method: "POST", body: JSON.stringify({ email, name }) })).json();
-        keep({ value: r.token, exp: Date.now() + 365 * 864e5 });
-      },
-      async getToken() { if (!token) throw new AuthNeeded(); return token.value; },
-      signOut: forget,
-      async pickVaultFile(fileId) {
-        if (!fileId) throw new Error("In test mode, paste the invite code instead");
-        const r = await fetch(`${config.driveBase}/mock/pick`, { method: "POST", headers: { Authorization: `Bearer ${token.value}` }, body: JSON.stringify({ fileId }) });
-        if (!r.ok) throw new Error("You don't have access to that vault yet. Ask the owner to add you.");
-        return fileId;
-      },
-    };
-  }
-
-  let tokenClient = null;
-  async function ensureClient() {
-    if (tokenClient) return;
-    await loadScript("https://accounts.google.com/gsi/client");
-    tokenClient = window.google.accounts.oauth2.initTokenClient({ client_id: config.googleClientId, scope: SCOPES, callback: () => {} });
-  }
+function tokenSlot(key) {
+  let t = null;
+  try { t = JSON.parse(sessionStorage.getItem(key)); } catch { /* */ }
   return {
-    mode: "google",
-    hasToken: () => !!token && token.exp > Date.now() + 60e3,
-    /** Must be called from a click (opens Google's popup). */
-    async signIn({ hint } = {}) {
-      await ensureClient();
+    get: () => t,
+    set: (v) => { t = v; try { sessionStorage.setItem(key, JSON.stringify(v)); } catch { /* */ } },
+    clear: () => { t = null; try { sessionStorage.removeItem(key); } catch { /* */ } },
+    fresh: () => !!t && t.exp > Date.now() + 60e3,
+  };
+}
+
+const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+export function createAuth(config) {
+  const mock = config.mode === "mock";
+  const enabled = mock ? (config.providers || ["google", "microsoft"])
+    : [config.googleClientId && "google", config.microsoftClientId && "microsoft"].filter(Boolean);
+
+  // ---------------- Google ----------------
+  const g = tokenSlot("famvault.token");
+  let tokenClient = null;
+  const google = {
+    provider: "google",
+    hasToken: () => (mock ? !!g.get() : g.fresh()),
+    /** Must be called from a click (opens Google's popup). In mock mode pass {email, name}. */
+    async signIn({ email, name, hint } = {}) {
+      if (mock) {
+        email = email || hint;
+        if (!email) throw new Error("Enter the Google account email");
+        const r = await (await fetch(`${config.driveBase}/mock/login`, { method: "POST", body: JSON.stringify({ email, name }) })).json();
+        return g.set({ value: r.token, exp: Date.now() + 365 * 864e5 });
+      }
+      if (!tokenClient) {
+        await loadScript("https://accounts.google.com/gsi/client");
+        tokenClient = window.google.accounts.oauth2.initTokenClient({ client_id: config.googleClientId, scope: GOOGLE_SCOPES, callback: () => {} });
+      }
       await new Promise((resolve, reject) => {
         tokenClient.callback = (resp) => {
           if (resp.error) return reject(new Error(resp.error_description || resp.error));
-          if (!window.google.accounts.oauth2.hasGrantedAllScopes(resp, ...SCOPES.split(" "))) return reject(new Error("FamVault needs access to its own files in your Google Drive to sync."));
-          keep({ value: resp.access_token, exp: Date.now() + (resp.expires_in - 60) * 1000 });
+          if (!window.google.accounts.oauth2.hasGrantedAllScopes(resp, ...GOOGLE_SCOPES.split(" "))) return reject(new Error("FamVault needs access to its own files in your Google Drive to sync."));
+          g.set({ value: resp.access_token, exp: Date.now() + (resp.expires_in - 60) * 1000 });
           resolve();
         };
         tokenClient.error_callback = (e) => reject(new Error(e.message || "Google sign-in was closed"));
-        tokenClient.requestAccessToken({ prompt: token ? "" : "", login_hint: hint });
+        tokenClient.requestAccessToken({ login_hint: hint });
       });
     },
     async getToken() {
-      if (token && token.exp > Date.now()) return token.value;
-      throw new AuthNeeded();
+      const t = g.get();
+      if (t && (mock || t.exp > Date.now())) return t.value;
+      throw new AuthNeeded("google");
     },
     signOut() {
-      if (token && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(token.value, () => {});
-      forget();
+      const t = g.get();
+      if (!mock && t && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(t.value, () => {});
+      g.clear();
     },
-    /** Opens Google's file picker so the user can open a vault shared with them. */
+    /** Google's file picker, so the user can open a vault shared with them (Drive's drive.file rule). */
     async pickVaultFile(fileId) {
+      if (mock) {
+        if (!fileId) throw new Error("In test mode, paste the invite code instead");
+        const r = await fetch(`${config.driveBase}/mock/pick`, { method: "POST", headers: { Authorization: `Bearer ${g.get().value}` }, body: JSON.stringify({ fileId }) });
+        if (!r.ok) throw new Error("You don't have access to that vault yet. Ask the owner to add you.");
+        return fileId;
+      }
       await loadScript("https://apis.google.com/js/api.js");
       await new Promise((r) => window.gapi.load("picker", r));
-      const g = window.google.picker;
-      const view = new g.DocsView(g.ViewId.DOCS).setMimeTypes(VAULT_MIME).setIncludeFolders(false);
+      const P = window.google.picker;
+      const view = new P.DocsView(P.ViewId.DOCS).setMimeTypes(VAULT_MIME).setIncludeFolders(false);
       if (fileId && typeof view.setFileIds === "function") view.setFileIds(fileId);
       return new Promise((resolve, reject) => {
-        new g.PickerBuilder().addView(view).setOAuthToken(token.value).setDeveloperKey(config.googleApiKey).setAppId(config.googleAppId)
+        new P.PickerBuilder().addView(view).setOAuthToken(g.get().value).setDeveloperKey(config.googleApiKey).setAppId(config.googleAppId)
           .setTitle("Choose the shared FamVault vault").setCallback((d) => {
-            if (d.action === g.Action.PICKED) resolve(d.docs[0].id);
-            else if (d.action === g.Action.CANCEL) reject(new Error("No vault chosen"));
+            if (d.action === P.Action.PICKED) resolve(d.docs[0].id);
+            else if (d.action === P.Action.CANCEL) reject(new Error("No vault chosen"));
           }).build().setVisible(true);
       });
     },
   };
+
+  // ---------------- Microsoft ----------------
+  const m = tokenSlot("famvault.token.ms");
+  const redirectUri = () => new URL("auth-callback.html", location.href).href.split("#")[0];
+
+  async function msPopup({ hint, shared }) {
+    const verifier = b64u(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    const state = b64u(crypto.getRandomValues(new Uint8Array(16)));
+    const scope = shared ? MS_SHARED_SCOPES : MS_SCOPES;
+    const q = new URLSearchParams({ client_id: config.microsoftClientId, response_type: "code", redirect_uri: redirectUri(), response_mode: "query",
+      scope, state, code_challenge: challenge, code_challenge_method: "S256", prompt: hint ? "login" : "select_account" });
+    if (hint) q.set("login_hint", hint);
+    const popup = window.open(`${MS_AUTHORITY}/authorize?${q}`, "famvault-ms", "width=480,height=640");
+    if (!popup) throw new Error("Allow pop-ups for this site to sign in with Microsoft");
+    const params = await new Promise((resolve, reject) => {
+      const bc = "BroadcastChannel" in window ? new BroadcastChannel("famvault-auth") : null;
+      const done = (p) => { clearInterval(timer); bc?.close(); try { popup.close(); } catch { /* */ } resolve(p); };
+      if (bc) bc.onmessage = (e) => { if (e.data?.state === state) done(new URLSearchParams(e.data.search)); };
+      const timer = setInterval(() => {
+        let href = null;
+        try { href = popup.location.href; } catch { /* still on Microsoft's site */ }
+        if (href && href.startsWith(redirectUri())) return done(new URL(href).searchParams);
+        if (popup.closed) { clearInterval(timer); bc?.close(); reject(new Error("Microsoft sign-in was closed")); }
+      }, 300);
+    });
+    if (params.get("error")) throw new Error(params.get("error_description") || params.get("error"));
+    if (params.get("state") !== state) throw new Error("Sign-in answer didn't match. Try again.");
+    await msToken({ grant_type: "authorization_code", code: params.get("code"), redirect_uri: redirectUri(), code_verifier: verifier, scope }, shared);
+  }
+  async function msToken(form, shared) {
+    const r = await fetch(`${MS_AUTHORITY}/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: config.microsoftClientId, ...form }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error_description?.split("\r\n")[0] || "Microsoft sign-in failed");
+    m.set({ value: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in - 60) * 1000, shared: !!(shared || m.get()?.shared) });
+  }
+
+  const microsoft = {
+    provider: "microsoft",
+    hasToken: () => !!m.get() && (mock || m.fresh() || !!m.get().refresh),
+    hasShared: () => !!m.get()?.shared,
+    async signIn({ email, name, hint } = {}) {
+      if (mock) {
+        email = email || hint;
+        if (!email) throw new Error("Enter the Microsoft account email");
+        const r = await (await fetch(`${config.driveBase}/mockms/login`, { method: "POST", body: JSON.stringify({ email, name }) })).json();
+        return m.set({ value: r.token, exp: Date.now() + 365 * 864e5, email });
+      }
+      await msPopup({ hint });
+    },
+    /** One-time extra permission, asked when opening a vault someone shares from their OneDrive. */
+    async allowShared() {
+      if (mock) {
+        const email = m.get()?.email;
+        const r = await (await fetch(`${config.driveBase}/mockms/login`, { method: "POST", body: JSON.stringify({ email, shared: true }) })).json();
+        return m.set({ ...m.get(), value: r.token, shared: true });
+      }
+      await msPopup({ shared: true });
+    },
+    async getToken({ shared = false } = {}) {
+      const t = m.get();
+      if (!t) throw new AuthNeeded("microsoft");
+      if (shared && !t.shared) throw new AuthNeeded("microsoft", true);
+      if (mock || t.exp > Date.now()) return t.value;
+      if (t.refresh) {
+        try { await msToken({ grant_type: "refresh_token", refresh_token: t.refresh, scope: t.shared ? MS_SHARED_SCOPES : MS_SCOPES }, t.shared); return m.get().value; }
+        catch { /* fall through */ }
+      }
+      throw new AuthNeeded("microsoft");
+    },
+    signOut() { m.clear(); },
+  };
+
+  return { mode: mock ? "mock" : "live", enabled, google, microsoft, of: (p) => (p === "microsoft" ? microsoft : google) };
 }

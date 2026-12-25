@@ -1,8 +1,9 @@
 // FamVault web app — serverless: every device keeps the encrypted vault and syncs through
-// each person's own Google Drive. No frameworks, no inline scripts, no innerHTML with user data.
+// each person's own Google Drive or OneDrive. No frameworks, no inline scripts, no innerHTML with user data.
 import * as C from "./crypto.js";
-import { FamVault, FamVaultError } from "./core.js";
+import { FamVault, FamVaultError, PROVIDERS, STORAGE_NAME } from "./core.js";
 import { GoogleDrive } from "./drive.js";
+import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
 import { createAuth, AuthNeeded } from "./auth.js";
 import config from "./config.js";
@@ -10,9 +11,31 @@ import config from "./config.js";
 const $app = document.getElementById("app");
 const auth = createAuth(config);
 const fv = new FamVault({
-  drive: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.getToken() }),
+  drives: {
+    google: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.google.getToken() }),
+    microsoft: new OneDrive({ base: config.graphBase || "https://graph.microsoft.com", getToken: (o) => auth.microsoft.getToken(o) }),
+  },
   store: new IdbStore(),
 });
+const home = () => fv.provider || "google";
+const storageOf = (p = home()) => STORAGE_NAME[p];
+
+// Links people send each other: …/#join=<contact card> (an invite to sign up) and …/#card=<card> (the reply).
+const appUrl = () => location.origin + location.pathname;
+const inviteLink = () => `${appUrl()}#join=${fv.myCard()}`;
+const replyLink = () => `${appUrl()}#card=${fv.myCard()}`;
+function readLink() {
+  const m = location.hash.match(/^#(join|card)=(FVC1\.[A-Za-z0-9_-]+)$/);
+  if (m) {
+    try { sessionStorage.setItem("famvault.link", JSON.stringify({ kind: m[1], card: m[2] })); } catch { /* */ }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  try { return JSON.parse(sessionStorage.getItem("famvault.link")); } catch { return null; }
+}
+let pendingLink = readLink();
+const clearPendingLink = () => { pendingLink = null; try { sessionStorage.removeItem("famvault.link"); } catch { /* */ } };
+// a link opened while FamVault is already open in this tab
+addEventListener("hashchange", () => { pendingLink = readLink(); if (pendingLink && fv.unlocked) handlePendingLink(); });
 const PREFS_KEY = "famvault.prefs";
 const prefs = Object.assign({ autolockMin: 10, clipboardSec: 45 }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* */ } };
@@ -67,6 +90,15 @@ function logoMark() {
   return el("span", { class: "mark" }, s);
 }
 const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Fam", el("b", {}, "Vault")));
+/** The providers' own marks, as their sign-in button guidelines ask. */
+function providerMark(p) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", "pmark");
+  s.innerHTML = p === "microsoft"
+    ? '<rect x="2" y="2" width="9.5" height="9.5" fill="#F25022"/><rect x="12.5" y="2" width="9.5" height="9.5" fill="#7FBA00"/><rect x="2" y="12.5" width="9.5" height="9.5" fill="#00A4EF"/><rect x="12.5" y="12.5" width="9.5" height="9.5" fill="#FFB900"/>'
+    : '<path fill="#4285F4" d="M22.6 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h5.9a5 5 0 0 1-2.2 3.3v2.7h3.6c2.1-1.9 3.3-4.8 3.3-8.1z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.3-2.7l-3.6-2.7c-1 .7-2.2 1-3.7 1-2.9 0-5.3-1.9-6.2-4.5H2.1v2.8A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.8 14.1a6.6 6.6 0 0 1 0-4.2V7.1H2.1a11 11 0 0 0 0 9.8z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.7l3.2-3.2A11 11 0 0 0 2.1 7.1l3.7 2.8C6.7 7.3 9.1 5.4 12 5.4z"/>'; // static, trusted markup
+  return s;
+}
 function toast(msg) {
   const t = document.getElementById("toast");
   t.textContent = msg; t.classList.add("show");
@@ -218,38 +250,53 @@ function authShell(...content) { $app.replaceChildren(el("div", { class: "auth" 
 async function boot() {
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
   if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open FamVault over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
-  if (config.mode === "google" && !config.googleClientId) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of FamVault isn't configured yet: add your Google client ID to config.js (see README)."));
+  if (!auth.enabled.length) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of FamVault isn't configured yet: add a Google and/or Microsoft client ID to config.js (see README)."));
   const dev = await fv.deviceInfo();
-  if (dev.secretKey && await fv.localAccount()) return renderUnlock(); // works offline; Drive connects after unlock
-  if (!auth.hasToken()) return renderConnect();
-  await afterConnect();
+  if (dev.secretKey && await fv.localAccount()) return renderUnlock(); // works offline; storage connects after unlock
+  const p = await fv.localProvider();
+  if (p && auth.of(p).hasToken()) return afterConnect(p);
+  renderWelcome();
 }
 
-function renderConnect() {
+/** The one place everybody starts: sign up or sign in with Google or Microsoft. */
+function renderWelcome() {
   const err = el("div", { class: "error hidden" });
-  let form;
-  if (auth.mode === "mock") {
-    const email = el("input", { type: "email", required: true, placeholder: "you@gmail.com" });
+  const inviter = pendingLink?.kind === "join" ? (() => { try { return JSON.parse(new TextDecoder().decode(C.unb64u(pendingLink.card.slice(5)))).n; } catch { return null; } })() : null;
+  const mockForm = el("div", { class: "hidden" });
+  const go = async (p, extra = {}) => {
+    err.classList.add("hidden");
+    try { await auth.of(p).signIn(extra); await afterConnect(p); }
+    catch (e) { err.textContent = errMsg(e); err.classList.remove("hidden"); }
+  };
+  const button = (p, sub) => el("button", { type: "button", class: `btn block provider ${p}`, disabled: !auth.enabled.includes(p), onclick: () => {
+    if (auth.mode !== "mock") return go(p);
+    // test mode: ask for the pretend account here instead of the real sign-in window
+    const email = el("input", { type: "email", required: true, placeholder: p === "microsoft" ? "you@outlook.com" : "you@gmail.com" });
     const name = el("input", { type: "text", placeholder: "Your name" });
-    form = el("form", { class: "stack" }, el("div", { class: "warnbox small" }, "Test mode: a pretend Google Drive running on this computer."),
-      lab("Google account email", email), lab("Name", name), err, el("button", { type: "submit", class: "btn primary block" }, icon("cloud"), "Connect Google Drive"));
-    formHandler(form, err, async () => { await auth.signIn({ email: email.value.trim(), name: name.value.trim() }); await afterConnect(); });
-  } else {
-    form = el("form", { class: "stack" }, err, el("button", { type: "submit", class: "btn primary block" }, icon("cloud"), "Continue with Google Drive"));
-    formHandler(form, err, async () => { await auth.signIn({}); await afterConnect(); });
-  }
-  authShell(el("h1", {}, "Your family's passwords"), el("p", { class: "lead" }, "Encrypted on your devices and synced through your own Google Drive. Nobody else — not Google, not us — can read them."), form,
-    el("p", { class: "small faint", style: "margin-top:16px" }, "FamVault only gets access to its own files in your Drive, never your documents or photos."));
+    const f = el("form", { class: "stack" }, el("div", { class: "warnbox small" }, `Test mode: a pretend ${PROVIDERS[p]} account on this computer.`),
+      lab(`${PROVIDERS[p]} account email`, email), lab("Name", name), el("button", { type: "submit", class: "btn primary block" }, "Continue"));
+    f.addEventListener("submit", (e) => { e.preventDefault(); go(p, { email: email.value.trim(), name: name.value.trim() }); });
+    mockForm.replaceChildren(f); mockForm.classList.remove("hidden"); email.focus();
+  } }, providerMark(p), el("span", { class: "grow" }, el("span", { class: "pt" }, `Continue with ${PROVIDERS[p]}`), el("span", { class: "ps" }, sub)));
+  authShell(
+    inviter ? el("div", { class: "invite-banner" }, avatar(inviter), el("div", {}, el("b", {}, `${inviter} invited you`), el("div", { class: "small" }, "Sign up below. You'll be added to each other's family contacts."))) : null,
+    el("h1", {}, "Your family's passwords"),
+    el("p", { class: "lead" }, "Sign up or sign in with the email you already use. Your vault is encrypted on your devices and kept in that account's own cloud storage — nobody else, not Google, Microsoft or us, can read it."),
+    el("div", { class: "stack" },
+      button("google", "Gmail or Google account · stored in Google Drive"),
+      button("microsoft", "Outlook, Hotmail, Live or work account · stored in OneDrive")),
+    mockForm, err,
+    el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. FamVault only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
 }
 
-async function afterConnect() {
+async function afterConnect(provider) {
   let who;
-  try { who = await fv.connect(); }
+  try { who = await fv.connect(provider); }
   catch (e) {
     if (e.code === "other_account") return authShell(el("div", { class: "error", style: "margin-top:16px" }, e.message),
-      el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: () => { auth.signOut(); renderConnect(); } }, "Use the other Google account"),
-      el("div", { class: "spacer" }), el("button", { class: "btn danger block", onclick: async () => { if (await confirmDialog("Forget this device?", "Removes FamVault data from this browser. Your vaults stay safe in Google Drive.", "Forget")) { await fv.forgetDevice(); location.reload(); } } }, "Forget this device"));
-    if (e instanceof AuthNeeded) return renderConnect();
+      el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: () => { auth.of(provider).signOut(); renderWelcome(); } }, "Use the other account"),
+      el("div", { class: "spacer" }), el("button", { class: "btn danger block", onclick: async () => { if (await confirmDialog("Forget this device?", "Removes FamVault data from this browser. Your vaults stay safe in your cloud storage.", "Forget")) { await fv.forgetDevice(); location.reload(); } } }, "Forget this device"));
+    if (e instanceof AuthNeeded) return renderWelcome();
     return authShell(el("div", { class: "error", style: "margin-top:16px" }, errMsg(e)), el("button", { class: "btn block", onclick: () => location.reload() }, "Try again"));
   }
   const remote = await fv.findRemoteAccount();
@@ -258,14 +305,18 @@ async function afterConnect() {
   renderSignInDevice(who);
 }
 
+const signedInAs = (who) => el("div", { class: "signed-in" }, providerMark(who.provider), el("div", { class: "grow" }, el("div", { class: "small muted" }, `Signed in to ${PROVIDERS[who.provider]}`), el("b", {}, who.email)),
+  el("button", { class: "btn ghost sm", type: "button", onclick: () => { auth.of(who.provider).signOut(); fv.who = null; fv.provider = null; renderWelcome(); } }, "Change"));
+
 function renderCreate(who) {
-  const name = el("input", { type: "text", required: true, autocomplete: "name", value: who.name || "" });
+  const name = el("input", { type: "text", required: true, autocomplete: "name", value: who.name && who.name !== who.email ? who.name : "" });
   const p = newPasswordFields(); const err = el("div", { class: "error hidden" });
   const form = el("form", { class: "stack" }, lab("Your name", name), ...p.nodes,
     el("div", { class: "note small" }, "Nobody can reset this password for you. You'll get an Emergency Kit, and you can choose family members who can help you back in."),
     err, el("button", { type: "submit", class: "btn primary block" }, "Create my vault"));
   formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.createAccount({ name: name.value, password: p.a.input.value }); renderEmergencyKit(secretKey, startMain); });
-  authShell(el("h1", {}, "Create your FamVault"), el("p", { class: "lead" }, `Signed in to Google as ${who.email}.`), form);
+  authShell(el("h1", {}, "Create your FamVault"), signedInAs(who),
+    el("p", { class: "small muted" }, `Your encrypted vault will be kept in this account's ${storageOf(who.provider)}.`), form);
 }
 
 function renderSignInDevice(who) {
@@ -273,23 +324,24 @@ function renderSignInDevice(who) {
   const pw = passwordField({ required: true }); const err = el("div", { class: "error hidden" });
   const form = el("form", { class: "stack" }, lab("Secret Key (from your Emergency Kit)", sk), lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Sign in"));
   formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value, secretKey: sk.value }); startMain(); });
-  authShell(el("h1", {}, "Welcome back"), el("p", { class: "lead" }, `Found your FamVault in ${who.email}'s Google Drive. This device needs your Secret Key once.`), form,
+  authShell(el("h1", {}, "Welcome back"), signedInAs(who), el("p", { class: "lead" }, `Found your FamVault in this ${storageOf(who.provider)}. This device needs your Secret Key once.`), form,
     el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", onclick: renderRecoverStart }, "Forgot your password or lost your Emergency Kit?"));
 }
 
 async function renderUnlock() {
   const dev = await fv.deviceInfo();
   const acc = await fv.localAccount();
+  const provider = (await fv.localProvider()) || "google";
   const pw = passwordField({ required: true });
   const err = el("div", { class: "error hidden" });
   const form = el("form", { class: "stack" }, lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Unlock"));
   formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value }); startMain(); });
   authShell(
-    el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted" }, dev.email))),
+    el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(provider), dev.email))),
     el("div", { class: "spacer" }), form, el("div", { class: "spacer" }),
     el("button", { class: "btn ghost sm block", onclick: async () => {
-      if (!auth.hasToken()) { try { await auth.signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
-      try { await fv.connect(); renderRecoverStart(); } catch (e) { toast(errMsg(e)); }
+      if (!auth.of(provider).hasToken()) { try { await auth.of(provider).signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
+      try { await fv.connect(provider); renderRecoverStart(); } catch (e) { toast(errMsg(e)); }
     } }, "Forgot your password?"));
   setTimeout(() => pw.input.focus(), 50);
 }
@@ -299,17 +351,19 @@ function emergencyKitText(secretKey) {
   return `FAMVAULT EMERGENCY KIT
 =======================
 Keep this somewhere safe (printed, in a drawer or safe).
-Anyone with this kit AND your master password AND your Google account can open your vault.
+Anyone with this kit AND your master password AND your ${PROVIDERS[home()]} account can open your vault.
 
 Name:            ${m.name || ""}
-Google account:  ${m.email || ""}
+${(PROVIDERS[home()] + " account:").padEnd(17)}${m.email || ""}
 Secret Key:      ${secretKey}
 
 Master password: _________________________________ (write by hand, or keep it in your head)
 
 Created: ${new Date().toLocaleString()}
 
-New phone or computer: open FamVault, connect the same Google account, enter the Secret Key and master password.
+Web address:     ${appUrl()}
+
+New phone or computer: open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, enter the Secret Key and master password.
 Forgot your password: tap "Forgot your password?" and ask your recovery helpers to scan your codes.
 `;
 }
@@ -367,6 +421,34 @@ async function startMain() {
   Object.assign(state, { view: "items", filter: "all", selected: null, editing: null, showDetail: false });
   render();
   syncNow({ quiet: true, full: true });
+  if (pendingLink) setTimeout(handlePendingLink, 300);
+}
+/** Someone opened an invite link (#join=) or a reply link (#card=): add them as a contact. */
+async function handlePendingLink() {
+  const link = pendingLink; clearPendingLink();
+  if (!link) return;
+  let c;
+  try { c = await fv.addContact(link.card); }
+  catch (e) { if (e.code !== "self") toast(errMsg(e)); return; }
+  syncSoon();
+  if (link.kind === "join") {
+    await dialog(`You and ${c.name}`, el("div", { class: "stack" },
+      el("p", { style: "margin:0" }, `${c.name} is now in your family contacts. Send them your link so they add you too:`),
+      linkBox(replyLink(), "Your link"),
+      el("p", { class: "small muted", style: "margin:0" }, "Then check each other's key fingerprints (next step) so you know nobody swapped the link on the way.")),
+    [{ label: "Next", cls: "primary" }]);
+  } else toast(`Added ${c.name}`);
+  go("family");
+  verifyDialog(c.accountId);
+}
+/** A link as QR + text with copy/share buttons. */
+function linkBox(url, label) {
+  return el("div", { class: "code-box stack" },
+    el("div", { style: "text-align:center" }, qrNode(url)),
+    el("div", { class: "mono small code-text" }, url.length > 90 ? url.slice(0, 60) + "…" + url.slice(-16) : url),
+    el("div", { class: "row", style: "justify-content:center;flex-wrap:wrap" },
+      el("button", { type: "button", class: "btn sm primary", onclick: () => navigator.clipboard.writeText(url).then(() => toast(`${label} copied`), () => toast("Couldn't copy")) }, icon("copy"), "Copy link"),
+      navigator.share ? el("button", { type: "button", class: "btn sm", onclick: () => navigator.share({ title: "FamVault", text: "Join me on FamVault, our family password manager:", url }).catch(() => {}) }, "Share…") : null));
 }
 function lockApp(msg) {
   fv.lock(); state.selected = null; state.editing = null;
@@ -376,17 +458,19 @@ function lockApp(msg) {
 
 async function syncNow({ quiet = false, full = false } = {}) {
   if (!fv.unlocked || state.sync.busy) return;
-  if (!auth.hasToken()) { state.sync.error = "reconnect"; return render(); }
-  if (!fv.who) { try { await fv.connect(); } catch (e) { state.sync.error = errMsg(e); return render(); } }
+  if (!auth.of(home()).hasToken()) { state.sync.error = "reconnect:" + home(); return render(); }
+  if (!fv.who) { try { await fv.connect(home()); } catch (e) { state.sync.error = errMsg(e); return render(); } }
   state.sync.busy = true; updateSyncChip();
   try {
     const r = full || !quiet ? await fv.syncAll() : await fv.syncChanges();
     state.sync.at = Date.now(); state.sync.error = r.ok ? null : r.errors[0];
+    const other = Object.keys(fv.links).find((p) => p !== home() && !auth.of(p).hasToken() && fv.vaults.some((v) => v.provider === p));
+    if (!r.ok && other) state.sync.error = "reconnect:" + other;
     state.sync.changed = r.changed !== false;
     if (r.conflicts) toast(`${r.conflicts} item${r.conflicts > 1 ? "s were" : " was"} edited on two devices — kept both as "conflict copy"`);
     else if (!quiet) toast(r.ok ? "Synced" : r.errors[0]);
   } catch (e) {
-    state.sync.error = e instanceof AuthNeeded ? "reconnect" : navigator.onLine === false ? "offline" : errMsg(e);
+    state.sync.error = e instanceof AuthNeeded ? "reconnect:" + e.provider + (e.shared ? ":shared" : "") : navigator.onLine === false ? "offline" : errMsg(e);
   } finally { state.sync.busy = false; }
   if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing) render(); else updateSyncChip();
 }
@@ -402,14 +486,18 @@ addEventListener("online", () => syncSoon());
 function syncChip() {
   const s = state.sync, pending = fv.vaults.reduce((n, v) => n + (v.pendingCount || 0), 0);
   let text, cls = "";
+  const re = s.error?.startsWith("reconnect:") ? s.error.split(":") : null;
   if (s.busy) text = "Syncing…";
-  else if (s.error === "reconnect") { text = "Reconnect Google Drive"; cls = "warn"; }
+  else if (re) { text = `Reconnect ${STORAGE_NAME[re[1]]}`; cls = "warn"; }
   else if (s.error === "offline") { text = pending ? `Offline · ${pending} change${pending > 1 ? "s" : ""} saved here` : "Offline"; cls = "warn"; }
   else if (s.error) { text = "Sync problem"; cls = "danger"; }
   else if (pending) { text = `${pending} change${pending > 1 ? "s" : ""} to sync`; cls = "warn"; }
   else text = Date.now() - s.at < 30000 ? "Live · up to date" : `Synced ${ago(s.at)}`;
-  return el("button", { class: `sync-chip pill ${cls}`, id: "sync-chip", title: s.error && s.error !== "reconnect" && s.error !== "offline" ? s.error : "Sync now", onclick: async () => {
-    if (s.error === "reconnect") { try { await auth.signIn({ hint: fv.me?.email }); state.sync.error = null; } catch (e) { return toast(errMsg(e)); } }
+  return el("button", { class: `sync-chip pill ${cls}`, id: "sync-chip", title: s.error && !re && s.error !== "offline" ? s.error : "Sync now", onclick: async () => {
+    if (re) {
+      try { if (re[2] === "shared") await auth.microsoft.allowShared(); else await auth.of(re[1]).signIn({ hint: fv.links[re[1]], email: fv.links[re[1]] }); state.sync.error = null; }
+      catch (e) { return toast(errMsg(e)); }
+    }
     syncNow();
   } }, icon("cloud"), text);
 }
@@ -636,19 +724,21 @@ function editor(draft) {
 }
 
 // ---------------- shared vaults ----------------
-function contactChecklist(excludeIds = []) {
-  const boxes = fv.contacts.filter((c) => !excludeIds.includes(c.accountId)).map((c) => ({ c, box: el("input", { type: "checkbox" }) }));
+function contactChecklist(excludeIds = [], provider = null) {
+  const boxes = fv.contacts.filter((c) => !excludeIds.includes(c.accountId)).map((c) => ({ c, ok: !provider || fv.canShareWith(c.accountId, provider), box: el("input", { type: "checkbox" }) }));
+  for (const b of boxes) if (!b.ok) b.box.disabled = true;
   return {
     boxes, chosen: () => boxes.filter((b) => b.box.checked).map((b) => b.c.accountId),
-    node: boxes.length ? el("div", { class: "stack" }, boxes.map(({ c, box }) => el("label", { class: "check" }, box, avatar(c.name), el("div", {}, el("div", {}, c.name, c.verified ? el("span", { class: "pill accent", style: "margin-left:6px" }, "verified") : null), el("div", { class: "small muted" }, c.email)))))
+    node: boxes.length ? el("div", { class: "stack" }, boxes.map(({ c, box, ok }) => el("label", { class: "check" + (ok ? "" : " off") }, box, avatar(c.name), el("div", {}, el("div", {}, c.name, c.verified ? el("span", { class: "pill accent", style: "margin-left:6px" }, "verified") : null),
+      el("div", { class: "small muted" }, ok ? FamVault.emailFor(c, provider || c.provider || "google") : `Uses ${PROVIDERS[c.provider || "google"]} — needs a ${PROVIDERS[provider]} sign-in to join (Settings → Linked sign-ins), then a new card`)))))
       : el("div", { class: "note small" }, "No family contacts yet. Add people under Family & recovery by exchanging contact cards."),
   };
 }
 async function newVaultDialog() {
   const name = el("input", { type: "text", placeholder: "e.g. Family, Streaming, Kids' school" });
-  const list = contactChecklist();
+  const list = contactChecklist([], home());
   await dialog("New shared vault", el("div", { class: "stack" }, lab("Vault name", name), el("div", { class: "field" }, el("span", { class: "small muted" }, "Share with (they can view and edit)"), list.node),
-    el("div", { class: "small faint" }, "The vault is stored in your Google Drive. You stay the owner: only you can add or remove people.")),
+    el("div", { class: "small faint" }, `The vault is stored in your ${storageOf()}. You stay the owner: only you can add or remove people.`)),
     [{ label: "Cancel" }, { label: "Create vault", cls: "primary", onClick: async () => {
       if (!name.value.trim()) { toast("Name the vault"); return false; }
       try {
@@ -661,20 +751,37 @@ async function newVaultDialog() {
 function shareInstructions(vaultId) {
   const v = fv.vault(vaultId);
   return dialog("Tell your family", el("div", { class: "stack" },
-    el("p", { style: "margin:0" }, `"${v.name}" is now shared in Google Drive. Each person opens it once: in FamVault, tap "Open a shared vault" and scan or paste this code.`),
+    el("p", { style: "margin:0" }, `"${v.name}" is now shared in your ${storageOf(v.provider)}. Each person opens it once: in FamVault, tap "Open a shared vault" and scan or paste this code.`),
     codeBox(fv.inviteCode(vaultId), "Invite code"), el("p", { class: "small muted", style: "margin:0" }, "The code only works for people you added — it doesn't contain any passwords.")), [{ label: "Done", cls: "primary" }]);
 }
 async function joinVaultDialog() {
   const code = codeInput("Paste the invite code (starts with FVI1.)");
+  const hint = el("p", { class: "small muted", style: "margin:0" });
+  const updateHint = () => {
+    let inv = null; try { inv = fv.parseInvite(code.ta.value); } catch { /* not yet */ }
+    const p = inv?.provider;
+    hint.textContent = !p ? "" : p !== home() && !fv.links[p]
+      ? `This vault is kept in ${inv.ownerName}'s ${STORAGE_NAME[p]}. You'll be asked to sign in to ${PROVIDERS[p]} once (any ${PROVIDERS[p]} account; tell ${inv.ownerName} which email so they can add it).`
+      : p === "google" ? "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file."
+      : auth.microsoft.hasShared() ? "" : "Microsoft will ask once to let FamVault open files people share with you. FamVault only opens the vault files you choose.";
+  };
+  code.ta.addEventListener("input", updateHint);
   await dialog("Open a shared vault", el("div", { class: "stack" },
-    el("p", { style: "margin:0" }, "Someone in your family shared a vault with you. Scan or paste the invite code they showed you."), code.node,
-    auth.mode === "google" ? el("p", { class: "small muted", style: "margin:0" }, "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file.") : null),
+    el("p", { style: "margin:0" }, "Someone in your family shared a vault with you. Scan or paste the invite code they showed you."), code.node, hint),
   [{ label: "Cancel" }, { label: "Open vault", cls: "primary", onClick: async () => {
     try {
-      let fileId = null;
-      if (code.ta.value.trim()) fileId = fv.parseInvite(code.ta.value).fileId;
-      fileId = await auth.pickVaultFile(fileId);
-      const vid = await fv.joinSharedVault(fileId);
+      const inv = fv.parseInvite(code.ta.value);
+      const p = inv.provider;
+      if (p !== home() && !fv.links[p]) {
+        // a vault stored with the other provider: sign in there once and remember it
+        await signInTo(p);
+        const email = await fv.linkProvider(p);
+        toast(`Linked ${PROVIDERS[p]} sign-in ${email}`);
+      }
+      let fileId = inv.fileId;
+      if (p === "google") fileId = await auth.google.pickVaultFile(fileId);
+      else if (!auth.microsoft.hasShared()) await auth.microsoft.allowShared(); // one-time Microsoft permission
+      const vid = await fv.joinSharedVault(fileId, p);
       go("items", { filter: vid }); toast(`Opened "${vaultName(vid)}"`);
     } catch (e) { toast(errMsg(e)); return false; }
   } }]);
@@ -682,7 +789,7 @@ async function joinVaultDialog() {
 
 async function vaultDialog(vaultId) {
   const v = fv.vault(vaultId); if (!v) return;
-  if (v.type === "personal") return dialog("Personal vault", el("p", {}, "Only you can see items in your personal vault. It's stored encrypted in your own Google Drive. To share items, create a shared vault and move them there."), [{ label: "OK", cls: "primary" }]);
+  if (v.type === "personal") return dialog("Personal vault", el("p", {}, `Only you can see items in your personal vault. It's stored encrypted in your own ${storageOf(v.provider)}. To share items, create a shared vault and move them there.`), [{ label: "OK", cls: "primary" }]);
   const refresh = () => { closeDialogs(); render(); vaultDialog(vaultId); };
   const act = async (fn, msg) => { try { await fn(); toast(msg); refresh(); } catch (e) { toast(errMsg(e)); } };
   if (!v.isOwner) {
@@ -691,13 +798,13 @@ async function vaultDialog(vaultId) {
         el("span", { class: "pill " + (v.integrity === "verified" ? "accent" : "warn") }, v.integrity === "verified" ? "verified" : v.integrity === "known" ? "not verified" : "not in contacts")),
       v.integrity !== "verified" ? el("div", { class: "small muted" }, "To verify the owner, compare key fingerprints in person under Family & recovery.") : null,
       el("div", { class: "section-title" }, `Members (${v.members.length})`), v.members.map((m) => el("div", { class: "small" }, m.name, m.role === "owner" ? " (owner)" : "", m.accountId === fv.me.accountId ? " (you)" : "")),
-      el("p", { class: "small muted" }, "You can view and edit everything here. Only the owner can add or remove people."),
+      el("p", { class: "small muted" }, `You can view and edit everything here. It's stored in ${v.owner.name}'s ${storageOf(v.provider)}. Only the owner can add or remove people.`),
       el("button", { class: "btn sm danger", onclick: async () => {
         if (await confirmDialog("Leave vault?", `"${v.name}" will be removed from your devices. Ask ${v.owner.name} to remove you too.`, "Leave")) { await fv.leaveVault(vaultId); closeDialogs(); go("items", { filter: "all" }); }
       } }, "Leave this vault")), [{ label: "Close" }]);
   }
   const name = el("input", { type: "text", value: v.name });
-  const add = contactChecklist(v.members.map((m) => m.accountId));
+  const add = contactChecklist(v.members.map((m) => m.accountId), v.provider);
   const body = el("div", { class: "stack" },
     lab("Name", el("div", { class: "row" }, el("div", { class: "grow" }, name), el("button", { class: "btn sm", onclick: () => act(() => fv.renameVault(vaultId, name.value.trim()), "Renamed") }, "Rename"))),
     el("div", { class: "section-title" }, "People with access"),
@@ -710,7 +817,7 @@ async function vaultDialog(vaultId) {
     el("div", { class: "section-title" }, "Invite code"), el("button", { class: "btn sm", onclick: () => { closeDialogs(); shareInstructions(vaultId); } }, icon("qr"), "Show invite code"),
     el("div", { class: "section-title" }, "Danger zone"),
     el("button", { class: "btn sm danger", onclick: async () => {
-      if (await confirmDialog("Delete vault?", `"${v.name}" and its ${fv.items.filter((i) => i.vaultId === vaultId).length} items will be deleted from your Google Drive. Members can keep their own copy.`, "Delete vault")) {
+      if (await confirmDialog("Delete vault?", `"${v.name}" and its ${fv.items.filter((i) => i.vaultId === vaultId).length} items will be deleted from your ${storageOf(v.provider)}. Members can keep their own copy.`, "Delete vault")) {
         try { await fv.deleteVault(vaultId); closeDialogs(); go("items", { filter: "all" }); toast("Vault deleted"); } catch (e) { toast(errMsg(e)); }
       }
     } }, icon("trash"), "Delete vault"));
@@ -757,6 +864,10 @@ function familyPage() {
   const fpEl = el("span", { class: "mono" });
   C.accountFingerprint(fv.me.publicKey, fv.me.signPublicKey).then((f) => { fpEl.textContent = f; });
 
+  page.append(el("div", { class: "card stack invite-card" }, el("b", {}, "Invite someone new"),
+    el("div", { class: "small muted" }, "Send this link to a family member. It opens FamVault, they sign up with Google or Microsoft, and you're both added to each other's contacts."),
+    el("details", {}, el("summary", { class: "btn sm primary", style: "display:inline-flex" }, icon("users"), "Get my invite link"), el("div", { style: "margin-top:10px" }, linkBox(inviteLink(), "Invite link")))));
+
   page.append(el("div", { class: "card stack" }, el("b", {}, "My contact card"),
     el("div", { class: "small muted" }, "Family members add you by scanning this. It holds only your name, email and public keys — nothing secret."),
     el("div", { class: "small" }, "My key fingerprint: ", fpEl),
@@ -776,7 +887,8 @@ function familyPage() {
   for (const c of fv.contacts) {
     page.append(el("div", { class: "card member" }, avatar(c.name), el("div", { class: "grow" },
       el("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, el("b", {}, c.name), c.verified ? el("span", { class: "pill accent" }, "verified") : el("span", { class: "pill warn" }, "not verified")),
-      el("div", { class: "small muted" }, c.email), el("div", { class: "small mono faint" }, c.fingerprint)),
+      el("div", { class: "small muted row", style: "gap:6px" }, providerMark(c.provider || "google"), c.email, Object.keys(c.emails || {}).length > 1 ? el("span", { class: "faint" }, `· also ${Object.entries(c.emails).filter(([p]) => p !== (c.provider || "google")).map(([, e]) => e).join(", ")}`) : null),
+      el("div", { class: "small mono faint" }, c.fingerprint)),
       el("div", { class: "row" }, !c.verified ? el("button", { class: "btn sm", onclick: () => verifyDialog(c.accountId) }, "Verify") : null,
         el("button", { class: "icon-btn", title: "Remove contact", onclick: async () => { if (await confirmDialog("Remove contact?", `Remove ${c.name} from your contacts?`, "Remove")) { try { await fv.removeContact(c.accountId); render(); syncSoon(); } catch (e) { toast(errMsg(e)); } } } }, icon("trash")))));
   }
@@ -787,7 +899,7 @@ function familyPage() {
   if (rec) {
     recCard.append(el("div", { class: "small" }, `Any ${rec.threshold} of these ${rec.helpers.length} can help you back in if you forget your master password:`),
       ...rec.helpers.map((h) => el("div", { class: "row small" }, avatar(h.name), el("span", { class: "grow" }, h.name), el("span", { class: "mono faint" }, h.fingerprint))),
-      el("div", { class: "small muted" }, "Each helper holds only a piece of a key. They can't see your vault, even together, without access to your Google account."),
+      el("div", { class: "small muted" }, `Each helper holds only a piece of a key. They can't see your vault, even together, without access to your ${PROVIDERS[home()]} account.`),
       el("div", { class: "row" }, el("button", { class: "btn sm", onclick: recoverySetupDialog }, "Change helpers"),
         el("button", { class: "btn sm danger", onclick: async () => { if (await confirmDialog("Turn off family recovery?", "If you forget your master password, nobody will be able to help you back in.", "Turn off")) { await fv.disableRecovery(); render(); } } }, "Turn off")));
   } else {
@@ -854,20 +966,21 @@ function settingsPage() {
     try { const n = await fv.importCsv(await f.text(), importVault.value); toast(`Imported ${n} items`); render(); syncSoon(); } catch (err) { toast(errMsg(err)); }
   } });
   return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
-    el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted" }, `Google Drive: ${fv.me.email}`))),
+    el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), `${storageOf()}: ${fv.me.email}`))),
       el("div", { class: "row", style: "flex-wrap:wrap" },
         el("button", { class: "btn sm", onclick: async () => download("FamVault-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
+    linkedSignInsCard(),
     el("div", { class: "card stack" }, el("b", {}, "Security"), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
         el("button", { class: "btn sm danger", onclick: async () => {
-          if (await confirmDialog("Remove FamVault from this device?", "Deletes the encrypted copy and Secret Key from this browser and disconnects Google Drive. Your vaults stay in Drive and on your other devices. Unsynced changes made here will be lost.", "Remove from device")) {
-            auth.signOut(); await fv.forgetDevice(); location.reload();
+          if (await confirmDialog("Remove FamVault from this device?", `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, "Remove from device")) {
+            auth.google.signOut(); auth.microsoft.signOut(); clearPendingLink(); await fv.forgetDevice(); location.reload();
           }
         } }, "Remove from this device"))),
     el("div", { class: "card stack" }, el("b", {}, "Moving to a new phone"),
-      el("div", { class: "small muted" }, "Everything is already backed up (encrypted) in your Google Drive. On the new phone, install FamVault, connect the same Google account, and enter your Secret Key and master password.")),
+      el("div", { class: "small muted" }, `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
     el("div", { class: "card stack" }, el("b", {}, "Import"), el("div", { class: "small muted" }, "Import a CSV export from 1Password, Bitwarden, Chrome or similar."),
       el("div", { class: "row" }, el("div", { class: "grow" }, importVault), el("button", { class: "btn", onclick: () => file.click() }, "Choose CSV…"), file),
       el("div", { class: "small warnbox" }, "Delete the CSV file after importing — it contains your passwords in plain text.")),
@@ -884,7 +997,31 @@ function settingsPage() {
           download("famvault-export.csv", rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n"), "text/csv");
         } }, "Plain CSV export"))),
     el("div", { class: "card small muted stack" }, el("b", { style: "color:var(--text)" }, "How your data is protected"),
-      el("div", {}, "Everything is encrypted on your device (AES-256-GCM) before it goes to Google Drive. Your key comes from your master password (PBKDF2, 650,000 rounds) combined with your 128-bit Secret Key. Shared vaults have their own key, sealed to each member's RSA-3072 key; the owner signs the member list. Recovery splits a key between your helpers (Shamir's secret sharing).")));
+      el("div", {}, "Everything is encrypted on your device (AES-256-GCM) before it goes to Google Drive or OneDrive. Your key comes from your master password (PBKDF2, 650,000 rounds) combined with your 128-bit Secret Key. Shared vaults have their own key, sealed to each member's RSA-3072 key; the owner signs the member list. Recovery splits a key between your helpers (Shamir's secret sharing).")));
+}
+/** Sign in to a second provider from inside the app (test mode asks for the pretend account). */
+async function signInTo(p) {
+  if (auth.mode !== "mock") return auth.of(p).signIn({});
+  const email = el("input", { type: "email", placeholder: p === "microsoft" ? "you@outlook.com" : "you@gmail.com" });
+  const ok = await dialog(`Sign in to ${PROVIDERS[p]}`, el("div", { class: "stack" }, el("div", { class: "warnbox small" }, `Test mode: a pretend ${PROVIDERS[p]} account.`), lab(`${PROVIDERS[p]} account email`, email)),
+    [{ label: "Cancel", value: false }, { label: "Continue", cls: "primary", value: true }]);
+  if (!ok || !email.value.trim()) throw new Error("Sign-in cancelled");
+  await auth.of(p).signIn({ email: email.value.trim(), name: fv.me?.name });
+}
+/** Settings card: an extra Google or Microsoft sign-in, to open vaults kept with the other provider. */
+function linkedSignInsCard() {
+  const other = home() === "google" ? "microsoft" : "google";
+  const linked = fv.links[other];
+  return el("div", { class: "card stack" }, el("b", {}, "Linked sign-ins"),
+    el("div", { class: "member" }, providerMark(home()), el("div", { class: "grow" }, el("div", {}, fv.me.email), el("div", { class: "small muted" }, `${PROVIDERS[home()]} · where your FamVault lives`))),
+    linked
+      ? el("div", { class: "member" }, providerMark(other), el("div", { class: "grow" }, el("div", {}, linked), el("div", { class: "small muted" }, `${PROVIDERS[other]} · opens vaults kept in ${STORAGE_NAME[other]}`)),
+          el("button", { class: "btn sm", onclick: async () => { try { await fv.unlinkProvider(other); auth.of(other).signOut(); render(); toast("Removed"); } catch (e) { toast(errMsg(e)); } } }, "Remove"))
+      : el("div", { class: "stack" }, el("div", { class: "small muted" }, `Family members whose FamVault is in ${STORAGE_NAME[other]} can only share vaults with a ${PROVIDERS[other]} account. Add one here (any ${PROVIDERS[other]} account works, even a free new one), then give them your updated contact card.`),
+          el("button", { class: "btn sm", onclick: async () => {
+            try { await signInTo(other); const email = await fv.linkProvider(other); render(); toast(`Linked ${email}. Send your contact card again to people who share with you.`); }
+            catch (e) { toast(errMsg(e)); }
+          } }, providerMark(other), `Add ${PROVIDERS[other]} sign-in`)));
 }
 async function changePasswordDialog() {
   const old = passwordField({ autocomplete: "current-password" });

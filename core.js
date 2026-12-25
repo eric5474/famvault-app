@@ -1,9 +1,10 @@
 // FamVault core — serverless, local-first family password manager.
 //
-// Every device keeps a full encrypted copy. Sync goes through each person's own
-// Google Drive: a private app folder holds their account file and personal vault;
-// shared vaults are single encrypted files in the OWNER's Drive, shared with chosen
-// family members as editors. Google only ever stores ciphertext.
+// Every device keeps a full encrypted copy. Sync goes through each person's own cloud
+// storage — Google Drive or Microsoft OneDrive, whichever account they signed up with:
+// a private app folder holds their account file and personal vault; shared vaults are
+// single encrypted files in the OWNER's storage, shared with chosen family members as
+// editors. Google and Microsoft only ever store ciphertext.
 //
 // This file has no browser-only code, so the same logic runs in tests (Node) and is
 // the reference for the Android port. See DESIGN.md.
@@ -22,8 +23,11 @@ export const itemAad = (vaultId, itemId, kv) => `item:${vaultId}:${itemId}:${kv}
 export const nameAad = (vaultId, kv) => `vault:${vaultId}:${kv}`;
 
 export class FamVaultError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, extra) { super(message); this.code = code; Object.assign(this, extra); }
 }
+
+export const PROVIDERS = { google: "Google", microsoft: "Microsoft" };
+export const STORAGE_NAME = { google: "Google Drive", microsoft: "OneDrive" };
 
 // ---------------- vault file helpers (pure) ----------------
 function membershipPayload(f) {
@@ -57,13 +61,22 @@ function decodeCode(prefix, code, what) {
 // ---------------- the client ----------------
 export class FamVault {
   /**
-   * @param {{drive: import('./drive.js').GoogleDrive, store: {get,set,del,keys}}} deps
+   * @param {{drives?: {google?, microsoft?}, drive?, provider?: string, store: {get,set,del,keys}}} deps
+   * Each drive has the same small interface (see drive.js and onedrive.js).
    */
-  constructor({ drive, store }) {
-    this.drive = drive;
+  constructor({ drive, drives, provider, store }) {
+    this.drives = drives || { google: drive };
+    this.provider = provider || null;   // where this account lives: "google" | "microsoft"
     this.store = store;
     this.who = null;
     this.#reset();
+  }
+  /** The drive of this account's home (where the account file and personal vault live). */
+  get drive() { return this.drives[this.provider || "google"]; }
+  #driveFor(provider = "google") {
+    const d = this.drives[provider];
+    if (!d) throw new FamVaultError("need_provider", `This needs ${STORAGE_NAME[provider] || provider}, which this app isn't set up for`, { provider });
+    return d;
   }
   #reset() {
     this.keys = null;           // {privateKey, signKey, bundle}
@@ -97,16 +110,20 @@ export class FamVault {
     return a ? pubRecord(a) : null;
   }
 
-  // ---------- Google account ----------
-  async connect() {
-    this.who = await this.drive.whoami();
+  // ---------- cloud account (Google or Microsoft) ----------
+  /** Sign-in finished for `provider`: read who it is. Fixes the device to that account. */
+  async connect(provider) {
     const dev = await this.#device();
-    if (dev.email && dev.email !== this.who.email) {
-      throw new FamVaultError("other_account", `This device is set up for ${dev.email}, but you signed in to Google as ${this.who.email}.`);
+    provider = provider || this.provider || dev.provider || "google";
+    const who = await this.#driveFor(provider).whoami();
+    if (dev.email && (dev.email !== who.email || (dev.provider || "google") !== provider)) {
+      throw new FamVaultError("other_account", `This device is set up for ${dev.email} (${PROVIDERS[dev.provider || "google"]}), but you signed in to ${PROVIDERS[provider]} as ${who.email}.`);
     }
+    this.provider = provider;
+    this.who = { ...who, provider };
     return this.who;
   }
-  /** Is there already a FamVault account in this Google account's Drive? */
+  /** Is there already a FamVault account in this cloud account? */
   async findRemoteAccount() {
     const f = await this.drive.findAppData(ACCOUNT_FILE);
     if (!f) return null;
@@ -119,8 +136,8 @@ export class FamVault {
   // ---------- account creation ----------
   async createAccount({ name, password }) {
     if (!this.who) await this.connect();
-    if (await this.drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", "This Google account already has a FamVault account. Sign in instead.");
-    const email = this.who.email;
+    if (await this.drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `This ${PROVIDERS[this.provider]} account already has a FamVault account. Sign in instead.`);
+    const email = this.who.email, provider = this.provider;
     const accountId = C.newId();
     const secretKey = C.generateSecretKey();
     const salt = C.newAccountSalt();
@@ -140,9 +157,9 @@ export class FamVault {
     const pv = await this.drive.create({ name: PERSONAL_FILE, appData: true, content: JSON.stringify(pfile) });
 
     const t = nowMs();
-    const data = { contacts: {}, sharedVaults: {}, personal: { vaultId, fileId: pv.id } };
+    const data = { contacts: {}, sharedVaults: {}, personal: { vaultId, fileId: pv.id, provider }, links: { [provider]: { email, updatedAt: t } } };
     const file = {
-      format: ACCOUNT_FORMAT, ...me, createdAt: t,
+      format: ACCOUNT_FORMAT, ...me, provider, createdAt: t,
       kdf: { salt, iterations: C.KDF_ITERATIONS }, sealedKeys, keysUpdatedAt: t,
       recovery: null, recoveryUpdatedAt: t,
       wrappedDataKey, data: await C.encryptJSON(adk, data, `data:${accountId}`),
@@ -151,8 +168,8 @@ export class FamVault {
 
     this._acc = { fileId: af.id, version: af.version, file, dirty: false };
     await this.#saveAccount(this._acc);
-    await this.#setDevice({ email, secretKey, deviceId: (await this.#device()).deviceId || C.newId() });
-    await this.#saveVaultRec({ vaultId, fileId: pv.id, version: pv.version, remote: pfile, pending: {}, sent: {}, status: "ok", lastSync: t });
+    await this.#setDevice({ email, provider, secretKey, deviceId: (await this.#device()).deviceId || C.newId() });
+    await this.#saveVaultRec({ vaultId, fileId: pv.id, provider, version: pv.version, remote: pfile, pending: {}, sent: {}, status: "ok", lastSync: t });
     await this.store.set(`vk:${vaultId}:1`, pfile.members[0].wrappedKey);
     Object.assign(this, { keys, encKey, adk, data });
     await this.#rebuildViews();
@@ -177,9 +194,10 @@ export class FamVault {
   /** Unlock with master password. Pass secretKey when this device doesn't have it yet. */
   async unlock({ password, secretKey }) {
     let acc = await this.localAccount();
+    if (acc && !this.provider) this.provider = acc.file.provider || "google";
     if (!acc) {
       const remote = await this.findRemoteAccount();
-      if (!remote) throw new FamVaultError("no_account", "No FamVault account found in this Google Drive");
+      if (!remote) throw new FamVaultError("no_account", `No FamVault account found in this ${STORAGE_NAME[this.provider || "google"]}`);
       acc = { ...remote, dirty: false };
     }
     const dev = await this.#device();
@@ -205,7 +223,8 @@ export class FamVault {
     const f = acc.file;
     this._acc = acc;
     await this.#saveAccount(acc);
-    await this.#setDevice({ email: f.email, secretKey: sk.trim().toUpperCase(), deviceId: dev.deviceId || C.newId() });
+    this.provider = f.provider || "google";
+    await this.#setDevice({ email: f.email, provider: this.provider, secretKey: sk.trim().toUpperCase(), deviceId: dev.deviceId || C.newId() });
     await this.#openWithKeys(keys, encKey);
     return this.me;
   }
@@ -214,17 +233,22 @@ export class FamVault {
     const f = this._acc.file;
     const adk = await C.aesKeyFromRaw(await C.rsaUnwrap(keys.privateKey, f.wrappedDataKey));
     const data = await C.decryptJSON(adk, f.data, `data:${f.accountId}`);
+    const home = f.provider || "google";
+    data.links = data.links || { [home]: { email: f.email, updatedAt: f.createdAt || 0 } };
+    if (data.personal && !data.personal.provider) data.personal.provider = home;
     Object.assign(this, { keys, encKey, adk, data });
     await this.#ensureVaultRecs();
     await this.#rebuildViews();
   }
 
   lock() { const who = this.who; const acc = this._acc; this.#reset(); this.who = who; this._acc = acc; }
+  /** Which provider this device's account uses (null on a fresh device). */
+  async localProvider() { const d = await this.#device(); return d.provider || (d.email ? "google" : null); }
 
   /** Remove everything this device stores (keeps cloud data). */
   async forgetDevice() {
     for (const k of await this.store.keys("")) await this.store.del(k);
-    this.#reset(); this._acc = null;
+    this.#reset(); this._acc = null; this.who = null; this.provider = null;
   }
 
   // ---------- account data (contacts, shared vault list) ----------
@@ -256,6 +280,7 @@ export class FamVault {
       personal: rd.personal || ld.personal,
       contacts: FamVault.#mergeMaps(rd.contacts, ld.contacts),
       sharedVaults: FamVault.#mergeMaps(rd.sharedVaults, ld.sharedVaults),
+      links: FamVault.#mergeMaps(rd.links, ld.links),
     };
     if (C.canonical(md) !== C.canonical(rd)) out.data = await C.encryptJSON(this.adk, md, aad);
     return { file: out, data: md };
@@ -281,16 +306,44 @@ export class FamVault {
     await this.#saveAccount(acc);
   }
 
+  // ---------- linked sign-ins (to open vaults stored with the other provider) ----------
+  /** {google?: email, microsoft?: email}: the home account plus any extra sign-ins. */
+  get links() {
+    const out = {};
+    for (const [p, l] of Object.entries(this.data?.links || {})) if (l && !l.removed && l.email) out[p] = l.email;
+    return out;
+  }
+  /** After signing in to `provider` as well: remember that account so others can share with it. */
+  async linkProvider(provider) {
+    if (provider === this.provider) return this.links[provider];
+    const who = await this.#driveFor(provider).whoami();
+    this.data.links[provider] = { email: who.email, updatedAt: nowMs() };
+    await this.#saveData();
+    try { await this.syncAccount(); } catch { /* later */ }
+    return who.email;
+  }
+  async unlinkProvider(provider) {
+    if (provider === this.provider) throw new FamVaultError("home", "That's the account FamVault lives in");
+    if (this.vaults.some((v) => v.provider === provider && v.type === "shared")) throw new FamVaultError("in_use", `Leave the vaults stored in ${STORAGE_NAME[provider]} first`);
+    this.data.links[provider] = { removed: true, updatedAt: nowMs() };
+    await this.#saveData();
+  }
+
   // ---------- contacts ----------
   myCard() {
     const m = this.me;
-    return encodeCode("FVC1", { a: m.accountId, n: m.name, e: m.email, k: m.publicKey, s: m.signPublicKey });
+    return encodeCode("FVC1", { a: m.accountId, n: m.name, e: m.email, p: this.provider || "google", l: this.links, k: m.publicKey, s: m.signPublicKey });
   }
   async parseCard(card) {
     const c = decodeCode("FVC1", card, "FamVault contact card");
     if (!c.a || !c.e || !c.k || !c.s) throw new FamVaultError("bad_code", "Contact card is incomplete");
-    return { accountId: c.a, name: c.n || c.e, email: String(c.e).toLowerCase(), publicKey: c.k, signPublicKey: c.s, fingerprint: await C.accountFingerprint(c.k, c.s) };
+    const provider = PROVIDERS[c.p] ? c.p : "google";
+    const emails = {};
+    for (const [p, e] of Object.entries(c.l || { [provider]: c.e })) if (PROVIDERS[p] && e) emails[p] = String(e).toLowerCase();
+    return { accountId: c.a, name: c.n || c.e, email: String(c.e).toLowerCase(), provider, emails, publicKey: c.k, signPublicKey: c.s, fingerprint: await C.accountFingerprint(c.k, c.s) };
   }
+  /** The email a contact uses with `provider` (to share a file stored there), or null. */
+  static emailFor(c, provider) { return c.emails?.[provider] || ((c.provider || "google") === provider ? c.email : null); }
   async addContact(card) {
     const c = await this.parseCard(card);
     if (c.accountId === this.me.accountId) throw new FamVaultError("self", "That's your own card");
@@ -355,11 +408,14 @@ export class FamVault {
   // ---------- views ----------
   async #ensureVaultRecs() {
     const want = new Map();
-    if (this.data.personal) want.set(this.data.personal.vaultId, this.data.personal.fileId);
-    for (const [vid, v] of Object.entries(this.data.sharedVaults)) if (!v.removed) want.set(vid, v.fileId);
+    const home = this.provider || "google";
+    if (this.data.personal) want.set(this.data.personal.vaultId, { fileId: this.data.personal.fileId, provider: this.data.personal.provider || home });
+    for (const [vid, v] of Object.entries(this.data.sharedVaults)) if (!v.removed) want.set(vid, { fileId: v.fileId, provider: v.provider || "google" });
     for (const rec of await this.#allVaultRecs()) if (!want.has(rec.vaultId)) await this.store.del(`vault:${rec.vaultId}`);
-    for (const [vaultId, fileId] of want) {
-      if (!(await this.#vaultRec(vaultId))) await this.#saveVaultRec({ vaultId, fileId, version: null, remote: null, pending: {}, sent: {}, status: "new" });
+    for (const [vaultId, { fileId, provider }] of want) {
+      const rec = await this.#vaultRec(vaultId);
+      if (!rec) await this.#saveVaultRec({ vaultId, fileId, provider, version: null, remote: null, pending: {}, sent: {}, status: "new" });
+      else if (!rec.provider) await this.#saveVaultRec({ ...rec, provider });
     }
   }
 
@@ -374,7 +430,7 @@ export class FamVault {
     const vaults = [], items = [];
     for (const rec of await this.#allVaultRecs()) {
       const f = rec.remote;
-      if (!f) { vaults.push({ vaultId: rec.vaultId, fileId: rec.fileId, name: "Loading…", type: "shared", status: rec.status, members: [], isOwner: false, pendingCount: 0 }); continue; }
+      if (!f) { vaults.push({ vaultId: rec.vaultId, fileId: rec.fileId, provider: rec.provider || "google", name: "Loading…", type: "shared", status: rec.status, error: rec.error, members: [], isOwner: false, pendingCount: 0 }); continue; }
       let name = "Vault", integrity = "unknown";
       try {
         integrity = await this.#checkMembership(f);
@@ -390,7 +446,7 @@ export class FamVault {
         } catch { /* skip unreadable */ }
       }
       vaults.push({
-        vaultId: f.vaultId, fileId: rec.fileId, type: f.type, name, status: rec.status, error: rec.error, integrity,
+        vaultId: f.vaultId, fileId: rec.fileId, provider: rec.provider || "google", type: f.type, name, status: rec.status, error: rec.error, integrity,
         isOwner: f.owner.accountId === this.me.accountId, owner: f.owner, keyVersion: f.keyVersion,
         members: f.members.map((m) => ({ accountId: m.accountId, name: m.name, email: m.email, role: m.role })),
         pendingCount: Object.keys(rec.pending).length, lastSync: rec.lastSync,
@@ -472,19 +528,34 @@ export class FamVault {
    */
   async syncChanges() {
     if (!this.unlocked) return { ok: false };
-    const token = await this.store.get("changesToken");
-    if (!token) {
-      const fresh = await this.drive.startPageToken();
+    const home = this.provider || "google";
+    const tokenKey = (p) => (p === "google" ? "changesToken" : `changesToken:${p}`);
+    const recs = await this.#allVaultRecs();
+    const providers = [...new Set([home, ...recs.map((r) => r.provider || "google")])];
+    const tokens = {};
+    for (const p of providers) tokens[p] = await this.store.get(tokenKey(p));
+    if (providers.some((p) => !tokens[p])) {
+      const fresh = {};
+      for (const p of providers) { try { fresh[p] = await this.#driveFor(p).startPageToken(); } catch { /* not signed in there yet */ } }
       const r = await this.syncAll();
-      if (r.ok) await this.store.set("changesToken", fresh);
+      if (r.ok) for (const [p, t] of Object.entries(fresh)) await this.store.set(tokenKey(p), t);
       return { ...r, changed: true };
     }
-    const { fileIds, token: next } = await this.drive.changes(token);
-    const recs = await this.#allVaultRecs();
+    const fileIds = new Set(), next = {}, feedErrors = [];
+    for (const p of providers) {
+      const watch = recs.filter((r) => (r.provider || "google") === p).map((r) => r.fileId);
+      if (p === home) watch.push(this._acc.fileId);
+      try {
+        const c = await this.#driveFor(p).changes(tokens[p], watch);
+        for (const id of c.fileIds) fileIds.add(id);
+        next[p] = c.token;
+      } catch (e) { if (p === home) throw e; feedErrors.push(e.message); }
+    }
+    const saveTokens = async () => { for (const [p, t] of Object.entries(next)) await this.store.set(tokenKey(p), t); };
     const due = recs.filter((r) => fileIds.has(r.fileId) || Object.keys(r.pending).length || r.status === "new");
     const accountChanged = fileIds.has(this._acc.fileId) || this._acc.dirty;
-    if (!due.length && !accountChanged) { await this.store.set("changesToken", next); return { ok: true, changed: false, conflicts: 0 }; }
-    const errors = [];
+    if (!due.length && !accountChanged) { await saveTokens(); return { ok: !feedErrors.length, errors: feedErrors, changed: false, conflicts: 0 }; }
+    const errors = [...feedErrors];
     this.lastConflicts = 0;
     if (accountChanged) {
       try { await this.syncAccount(); } catch (e) { errors.push(`Account: ${e.message}`); }
@@ -494,13 +565,13 @@ export class FamVault {
     for (const rec of todo) {
       try { await this.#syncVault(rec); } catch (e) { rec.status = "error"; rec.error = e.message; await this.#saveVaultRec(rec); errors.push(e.message); }
     }
-    if (!errors.length) await this.store.set("changesToken", next);
+    if (errors.length === feedErrors.length) await saveTokens();
     await this.#rebuildViews();
     return { ok: !errors.length, errors, changed: true, conflicts: this.lastConflicts };
   }
 
   async #download(rec) {
-    const { content, version } = await this.drive.read(rec.fileId);
+    const { content, version } = await this.#driveFor(rec.provider).read(rec.fileId);
     const remote = validateVaultFile(JSON.parse(content));
     // anything we sent earlier that isn't there any more was overwritten by someone else: resend it
     for (const [id, s] of Object.entries(rec.sent || {})) {
@@ -514,7 +585,8 @@ export class FamVault {
   async #syncVault(rec) {
     for (let attempt = 0; attempt < 4; attempt++) {
       let m;
-      try { m = await this.drive.meta(rec.fileId); }
+      const drive = this.#driveFor(rec.provider);
+      try { m = await drive.meta(rec.fileId); }
       catch (e) {
         if (e.notFound || e.forbidden) { rec.status = "lost"; rec.error = "The owner removed this vault or your access to it"; await this.#saveVaultRec(rec); return; }
         throw e;
@@ -537,9 +609,9 @@ export class FamVault {
       if (!changed) { rec.pending = {}; rec.lastSync = nowMs(); await this.#saveVaultRec(rec); return; }
 
       // last-moment check: if someone wrote meanwhile, merge again rather than overwrite them
-      const m2 = await this.drive.meta(rec.fileId);
+      const m2 = await drive.meta(rec.fileId);
       if (m2.version !== rec.version) continue;
-      const r = await this.drive.update(rec.fileId, JSON.stringify(next));
+      const r = await drive.update(rec.fileId, JSON.stringify(next));
       rec.sent = { ...rec.sent, ...Object.fromEntries(pendingIds.map((id) => [id, next.items[id] ? { ...next.items[id] } : rec.pending[id]])) };
       rec.pending = {};
       rec.remote = next; rec.version = r.version; rec.lastSync = nowMs();
@@ -585,9 +657,16 @@ export class FamVault {
     if (!c || c.removed) throw new FamVaultError("no_contact", "Add this person as a contact first");
     return c;
   }
+  /** A contact as a member of a vault stored with `provider` (uses their email there). */
+  #memberFor(c, provider) {
+    const email = FamVault.emailFor(c, provider);
+    if (!email) throw new FamVaultError("needs_link", `${c.name} signs in with ${PROVIDERS[c.provider || "google"]}. To join a vault stored in ${STORAGE_NAME[provider]}, they add a ${PROVIDERS[provider]} sign-in (Settings → Linked sign-ins) and send you their card again.`, { contact: c.accountId, provider });
+    return { ...c, email };
+  }
 
   async createSharedVault(name, memberIds = []) {
-    const members = [this.me, ...memberIds.map((id) => this.#contact(id))];
+    const provider = this.provider || "google";
+    const members = [this.me, ...memberIds.map((id) => this.#memberFor(this.#contact(id), provider))];
     const vaultId = C.newId();
     const vkRaw = C.randomBytes(32);
     const file = await this.#newVaultFile({ vaultId, type: "shared", name, owner: this.me, members, vkRaw, signKey: this.keys.signKey });
@@ -597,8 +676,8 @@ export class FamVault {
     });
     for (const m of members.slice(1)) await this.drive.share(created.id, m.email);
     await this.store.set(`vk:${vaultId}:1`, file.members[0].wrappedKey);
-    await this.#saveVaultRec({ vaultId, fileId: created.id, version: created.version, remote: file, pending: {}, sent: {}, status: "ok", lastSync: nowMs() });
-    this.data.sharedVaults[vaultId] = { fileId: created.id, updatedAt: nowMs() };
+    await this.#saveVaultRec({ vaultId, fileId: created.id, provider, version: created.version, remote: file, pending: {}, sent: {}, status: "ok", lastSync: nowMs() });
+    this.data.sharedVaults[vaultId] = { fileId: created.id, provider, updatedAt: nowMs() };
     await this.#saveData();
     await this.#rebuildViews();
     try { await this.syncAccount(); } catch { /* retried on next sync */ }
@@ -616,9 +695,10 @@ export class FamVault {
       for (const id of pendingIds) await this.#applyPending(next, id, rec.pending[id]);
       await mutate(next);
       next.membershipSig = await C.sign(this.keys.signKey, membershipPayload(next));
-      const m = await this.drive.meta(rec.fileId);
+      const drive = this.#driveFor(rec.provider);
+      const m = await drive.meta(rec.fileId);
       if (m.version !== rec.version) continue;
-      const r = await this.drive.update(rec.fileId, JSON.stringify(next));
+      const r = await drive.update(rec.fileId, JSON.stringify(next));
       rec.pending = {}; rec.sent = {};
       rec.remote = next; rec.version = r.version; rec.lastSync = nowMs(); rec.status = "ok";
       await this.#saveVaultRec(rec);
@@ -636,14 +716,19 @@ export class FamVault {
   }
 
   async addMember(vaultId, accountId) {
-    const c = this.#contact(accountId);
     const rec = await this.#vaultRec(vaultId);
+    const c = this.#memberFor(this.#contact(accountId), rec.provider || "google");
     await this.#ownerWrite(vaultId, async (next) => {
       if (next.members.some((m) => m.accountId === accountId)) return;
       const raw = await this.#vaultKeyRaw(next);
       next.members.push({ ...pubRecord(c), role: "member", wrappedKey: await C.rsaWrap(c.publicKey, raw) });
     });
-    await this.drive.share(rec.fileId, c.email);
+    await this.#driveFor(rec.provider).share(rec.fileId, c.email);
+  }
+  /** Can this contact join a vault stored with `provider` right now? */
+  canShareWith(accountId, provider = this.provider || "google") {
+    const c = this.data.contacts[accountId];
+    return !!(c && !c.removed && FamVault.emailFor(c, provider));
   }
 
   /** Remove a member: revoke their Drive access, then switch the vault to a new key. */
@@ -652,7 +737,7 @@ export class FamVault {
     const rec = await this.#vaultRec(vaultId);
     const member = rec.remote.members.find((m) => m.accountId === accountId);
     if (!member) return;
-    await this.drive.unshare(rec.fileId, member.email);
+    await this.#driveFor(rec.provider).unshare(rec.fileId, member.email);
     await this.#rotate(vaultId, (members) => members.filter((m) => m.accountId !== accountId));
   }
 
@@ -684,7 +769,7 @@ export class FamVault {
     const rec = await this.#vaultRec(vaultId);
     if (rec.remote?.type === "personal") throw new FamVaultError("personal", "Your personal vault can't be deleted");
     if (rec.remote && rec.remote.owner.accountId !== this.me.accountId) throw new FamVaultError("not_owner", "Only the owner can delete a vault. You can leave it instead.");
-    try { await this.drive.remove(rec.fileId); } catch (e) { if (!e.notFound) throw e; }
+    try { await this.#driveFor(rec.provider).remove(rec.fileId); } catch (e) { if (!e.notFound) throw e; }
     await this.#forgetVault(vaultId);
   }
 
@@ -715,21 +800,24 @@ export class FamVault {
 
   inviteCode(vaultId) {
     const v = this.vault(vaultId);
-    return encodeCode("FVI1", { f: v.fileId, v: vaultId, o: this.me.name });
+    return encodeCode("FVI1", { f: v.fileId, v: vaultId, o: this.me.name, p: v.provider || "google" });
   }
   parseInvite(code) {
     const i = decodeCode("FVI1", code, "vault invite code");
-    return { fileId: i.f, vaultId: i.v, ownerName: i.o };
+    return { fileId: i.f, vaultId: i.v, ownerName: i.o, provider: PROVIDERS[i.p] ? i.p : "google" };
   }
 
   /** After the member opened the shared file (Drive file picker or invite code). */
-  async joinSharedVault(fileId) {
+  async joinSharedVault(fileId, provider = "google") {
+    if (provider !== this.provider && !this.links[provider]) {
+      throw new FamVaultError("needs_link", `This vault is stored in ${STORAGE_NAME[provider]}. Add a ${PROVIDERS[provider]} sign-in first.`, { provider });
+    }
     let content;
-    try { ({ content } = await this.drive.read(fileId)); }
+    try { ({ content } = await this.#driveFor(provider).read(fileId)); }
     catch (e) { if (e.notFound || e.forbidden) throw new FamVaultError("no_access", "You can't open that vault. Ask the owner to add you first."); throw e; }
     const f = validateVaultFile(JSON.parse(content));
     if (!f.members.some((m) => m.accountId === this.me.accountId)) throw new FamVaultError("not_member", "You're not a member of this vault yet. Ask the owner to add you.");
-    this.data.sharedVaults[f.vaultId] = { fileId, updatedAt: nowMs() };
+    this.data.sharedVaults[f.vaultId] = { fileId, provider, updatedAt: nowMs() };
     await this.#saveData();
     await this.#ensureVaultRecs();
     await this.syncAll();
@@ -770,7 +858,7 @@ export class FamVault {
   /** Forgot password (signed in to Google on this device): make one request code per helper. */
   async startRecovery() {
     const remote = await this.findRemoteAccount();
-    if (!remote) throw new FamVaultError("no_account", "No FamVault account found in this Google Drive");
+    if (!remote) throw new FamVaultError("no_account", `No FamVault account found in this ${STORAGE_NAME[this.provider || "google"]}`);
     const rec = remote.file.recovery;
     if (!rec) throw new FamVaultError("no_recovery", "Family recovery wasn't set up for this account");
     const eph = await C.newEphemeral();
@@ -830,7 +918,7 @@ export class FamVault {
     f.keysUpdatedAt = nowMs();
     this._acc = { fileId: s.remote.fileId, version: s.remote.version, file: f, dirty: true };
     await this.#saveAccount(this._acc);
-    await this.#setDevice({ email: f.email, secretKey, deviceId: (await this.#device()).deviceId || C.newId() });
+    await this.#setDevice({ email: f.email, provider: f.provider || "google", secretKey, deviceId: (await this.#device()).deviceId || C.newId() });
     this.recoverySession = null;
     await this.#openWithKeys(keys, encKey);
     // the old shares have been used: deal fresh ones to the same helpers
