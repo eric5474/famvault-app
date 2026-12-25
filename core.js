@@ -10,6 +10,8 @@
 // the reference for the Android port. See DESIGN.md.
 
 import * as C from "./crypto.js";
+import { parseCsv } from "./csv.js";
+import { hostOf } from "./importers.js";
 
 export const ACCOUNT_FILE = "famvault-account.json";
 export const PERSONAL_FILE = "famvault-personal.json";
@@ -958,41 +960,62 @@ export class FamVault {
     return JSON.stringify({ format: "famvault-export-1", kdf: "PBKDF2-SHA256", iterations: C.KDF_ITERATIONS, salt: C.b64(salt), data });
   }
   async importCsv(text, vaultId) {
-    const rows = parseCsv(text);
-    if (!rows.length) return 0;
-    const head = rows[0].map((h) => h.trim().toLowerCase());
-    const col = (...names) => head.findIndex((h) => names.includes(h));
-    const ix = { title: col("title", "name"), url: col("url", "website", "login_uri", "urls"), user: col("username", "login_username", "user"),
-      pw: col("password", "login_password"), notes: col("notes", "note", "notesplain"), totp: col("otpauth", "totp", "login_totp", "one-time password") };
-    let n = 0;
-    for (const r of rows.slice(1)) {
-      if (!r.some((c) => c.trim())) continue;
-      const g = (i) => (i >= 0 ? (r[i] || "").trim() : "");
-      await this.saveItem({ vaultId, type: "login", title: g(ix.title) || g(ix.url) || "Imported", url: g(ix.url), username: g(ix.user), password: g(ix.pw), notes: g(ix.notes), totp: g(ix.totp) });
-      n++;
+    const { readImport } = await import("./importers.js");
+    const r = await readImport({ name: "import.csv", bytes: new TextEncoder().encode(text) });
+    const res = await this.importItems(r.items, vaultId);
+    return res.added + res.updated;
+  }
+
+  /**
+   * Bring in items read by importers.js. Importing the same export again later is a re-sync:
+   * an item already imported (same source app + id, or same website + username for CSV files)
+   * is updated if it changed, not added twice. Password changes keep the old one in history.
+   * With {dryRun: true} nothing is saved; the counts say what would happen.
+   */
+  async importItems(items, vaultId, { dryRun = false } = {}) {
+    const rec = await this.#vaultRec(vaultId);
+    if (!rec?.remote) throw new FamVaultError("not_ready", "This vault hasn't finished syncing yet");
+    const existing = this.items.filter((i) => i.vaultId === vaultId);
+    const bySource = new Map(), byLogin = new Map(), byCard = new Map(), byNote = new Map();
+    for (const e of existing) {
+      if (e.source?.app && e.source?.id) bySource.set(`${e.source.app}:${e.source.id}`, e);
+      if ((e.type || "login") === "login") byLogin.set(`${hostOf(e.url)}|${(e.username || "").toLowerCase()}|${e.url || e.username ? "" : e.title}`, e);
+      if (e.type === "card" && e.cardNumber) byCard.set(e.cardNumber.slice(-4) + "|" + (e.cardholder || "").toLowerCase(), e);
+      if (e.type === "note") byNote.set((e.title || "").toLowerCase(), e);
     }
-    return n;
+    const out = { added: 0, updated: 0, unchanged: 0, passkeys: 0, changes: [] };
+    const SAME = ["type", "title", "url", "username", "password", "totp", "notes", "cardholder", "cardNumber", "expiry", "cvv", "pin"];
+    for (const raw of items) {
+      const it = { ...raw, passkeys: raw.passkeys || [], fields: raw.fields || [] };
+      out.passkeys += it.passkeys.length;
+      const match = (it.source?.id && bySource.get(`${it.source.app}:${it.source.id}`))
+        || (it.type === "login" && byLogin.get(`${hostOf(it.url)}|${(it.username || "").toLowerCase()}|${it.url || it.username ? "" : it.title}`))
+        || (it.type === "card" && it.cardNumber && byCard.get(it.cardNumber.slice(-4) + "|" + (it.cardholder || "").toLowerCase()))
+        || (it.type === "note" && !it.source?.id && byNote.get((it.title || "").toLowerCase()))
+        || null;
+      if (!match) {
+        out.added++; out.changes.push({ action: "add", title: it.title });
+        if (!dryRun) await this.saveItem({ ...it, vaultId, source: { ...it.source, importedAt: nowMs() } });
+        continue;
+      }
+      // merge passkeys by credential id; keep FamVault-only things (favorite you set, history)
+      const pk = new Map((match.passkeys || []).map((p) => [p.credentialId, p]));
+      for (const p of it.passkeys) pk.set(p.credentialId, { ...pk.get(p.credentialId), ...p });
+      const next = { ...match };
+      for (const k of SAME) if (it[k] !== undefined && it[k] !== "" && it[k] !== match[k]) next[k] = it[k];
+      next.passkeys = [...pk.values()];
+      if (it.fields.length) next.fields = it.fields;
+      if (it.urls?.length) next.urls = it.urls;
+      const changed = SAME.some((k) => next[k] !== match[k]) || C.canonical(next.passkeys || []) !== C.canonical(match.passkeys || []) || C.canonical(next.fields || []) !== C.canonical(match.fields || []);
+      if (!changed) { out.unchanged++; continue; }
+      out.updated++; out.changes.push({ action: "update", title: it.title, password: next.password !== match.password });
+      if (!dryRun) await this.saveItem({ ...next, source: { ...(match.source || it.source), app: it.source?.app || match.source?.app, id: it.source?.id || match.source?.id, importedAt: nowMs() } });
+    }
+    return out;
   }
 }
 
-export function parseCsv(text) {
-  const rows = []; let row = []; let cell = ""; let q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (q) {
-      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
-      else if (c === '"') q = false;
-      else cell += c;
-    } else if (c === '"') q = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
-    else if (c === "\n" || c === "\r") {
-      if (c === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell); rows.push(row); row = []; cell = "";
-    } else cell += c;
-  }
-  if (cell || row.length) { row.push(cell); rows.push(row); }
-  return rows;
-}
+export { parseCsv };
 
 export function siteMatches(savedUrl, pageUrl) {
   try {

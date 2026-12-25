@@ -5,6 +5,7 @@ import { FamVault, FamVaultError, PROVIDERS, STORAGE_NAME } from "./core.js";
 import { GoogleDrive } from "./drive.js";
 import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
+import { readImport, SOURCES } from "./importers.js";
 import { createAuth, AuthNeeded } from "./auth.js";
 import config from "./config.js";
 
@@ -60,7 +61,8 @@ const ICONS = {
   all: '<path d="M4 6h16M4 12h16M4 18h16"/>', star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   vault: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M15 12h2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.2c2.4.2 4.1 1.8 4.6 4.8"/>',
-  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M14 9l2 2"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M14 9l2 2"/>', passkey: '<circle cx="9" cy="7" r="3.5"/><path d="M3 20c.5-3.6 3-5.6 6-5.6 1.3 0 2.5.4 3.4 1"/><circle cx="17" cy="14" r="2.6"/><path d="M17 16.6V22m0-2h2"/>',
+  import: '<path d="M12 3v12m0 0-4-4m4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
   shield: '<path d="M12 3 4 6v6c0 4.8 3.4 8.9 8 10 4.6-1.1 8-5.2 8-10V6z"/><path d="m9 12 2 2 4-4"/>', plus: '<path d="M12 5v14M5 12h14"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', eyeoff: '<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
@@ -556,6 +558,7 @@ function sidebar() {
     el("h4", {}, "Tools"),
     link("Watchtower", "shield", state.view === "watchtower", () => go("watchtower")),
     link("Password generator", "dice", state.view === "generator", () => go("generator")),
+    link("Import", "import", false, () => importDialog()),
     link("Family & recovery", "users", state.view === "family", () => go("family")),
     link("Settings", "gear", state.view === "settings", () => go("settings")));
   return el("aside", { class: "sidebar" }, brand(), nav,
@@ -575,6 +578,7 @@ function listPane() {
   const row = (i) => el("div", { class: "item-row" + (sel(i) ? " on" : ""), onclick: () => { state.selected = { id: i.id, vaultId: i.vaultId }; state.editing = null; state.showDetail = true; render(); } },
     tile(i.title), el("div", { class: "grow" }, el("div", { class: "t" }, i.favorite ? "★ " : "", i.title || "(untitled)"),
       el("div", { class: "s" }, i.type === "note" ? "Secure note" : i.type === "card" ? "Card •••• " + (i.cardNumber || "").slice(-4) : i.username || i.url || "", v ? "" : ` · ${vaultName(i.vaultId)}`)),
+    i.passkeys?.length ? el("span", { class: "row-pk", title: "Has a passkey" }, icon("passkey")) : null,
     i.unsynced ? el("span", { class: "dot warn", title: "Not synced yet" }) : null);
   const fill = () => {
     const items = filteredItems();
@@ -630,7 +634,8 @@ function detailPane() {
   if (!it) {
     inner.append(el("div", { class: "empty", style: "margin-top:12vh" }, el("span", { style: "color:var(--accent)" }, icon("logo")), el("p", {}, "Select an item, or add a new one."),
       el("div", { class: "row", style: "justify-content:center;flex-wrap:wrap" }, el("button", { class: "btn", onclick: () => newItem("login") }, icon("key"), "Login"),
-        el("button", { class: "btn", onclick: () => newItem("note") }, icon("note"), "Secure note"), el("button", { class: "btn", onclick: () => newItem("card") }, icon("card"), "Card"))));
+        el("button", { class: "btn", onclick: () => newItem("note") }, icon("note"), "Secure note"), el("button", { class: "btn", onclick: () => newItem("card") }, icon("card"), "Card")),
+      !fv.items.length ? el("button", { class: "btn ghost sm", style: "margin-top:12px", onclick: () => importDialog() }, icon("import"), "Import from Bitwarden, 1Password or Google") : null));
     return pane;
   }
   const field = (label, value, { secret = false, link = false } = {}) => {
@@ -668,13 +673,20 @@ function detailPane() {
     el("div", { class: "detail-head" }, tile(it.title), el("div", { class: "grow" }, el("h2", {}, it.title || "(untitled)"),
       el("div", { class: "row", style: "margin-top:4px;flex-wrap:wrap" }, el("span", { class: "pill accent" }, vault?.type === "personal" ? "🔒 " : "Shared · ", vault?.name || ""),
         it.unsynced ? el("span", { class: "pill warn" }, "Not synced yet") : null,
+        it.passkeys?.length ? el("span", { class: "pill" }, icon("passkey"), "Passkey") : null,
         it.password && C.strength(it.password).score < 2 ? el("span", { class: "pill danger" }, "Weak password") : null,
         it.password && fv.items.some((o) => !(o.id === it.id && o.vaultId === it.vaultId) && o.password === it.password) ? el("span", { class: "pill warn" }, "Reused password") : null))),
     fields.children.length ? fields : null,
+    it.fields?.length ? el("div", {}, el("div", { class: "section-title" }, "More fields"), el("div", { class: "fields" }, it.fields.map((f) => field(f.label, f.value, { secret: f.secret })))) : null,
+    it.passkeys?.length ? el("div", {}, el("div", { class: "section-title" }, `Passkey${it.passkeys.length > 1 ? "s" : ""}`),
+      el("div", { class: "fields" }, it.passkeys.map((p) => el("div", { class: "f" }, el("span", { class: "pk-ico" }, icon("passkey")),
+        el("div", { class: "grow" }, el("div", { class: "lbl" }, p.rpId), el("div", { class: "val" }, p.userName || p.userDisplayName || "Passkey"),
+          el("div", { class: "small faint" }, `Saved ${p.createdAt ? fmtDate(p.createdAt) : ""}${p.format ? ` · from ${SOURCES[p.format] || p.format}` : ""}`))))),
+      el("div", { class: "small muted", style: "margin-top:6px" }, "Stored encrypted with this item. FamVault's phone apps will sign in with it; in a browser, websites ask the password manager built into your phone or computer instead.")) : null,
     it.notes ? el("div", {}, el("div", { class: "section-title" }, "Notes"), el("div", { class: "card", style: "white-space:pre-wrap;word-break:break-word" }, it.notes)) : null,
     it.passwordHistory?.length ? el("details", {}, el("summary", { class: "section-title", style: "cursor:pointer" }, `Password history (${it.passwordHistory.length})`),
       el("div", { class: "fields" }, it.passwordHistory.map((h) => field(fmtDate(h.changedAt), h.password, { secret: true })))) : null,
-    el("div", { class: "meta" }, `Last edited ${fmtDate(it.modifiedAt)} by ${fv.memberName(it.modifiedBy)} · Created ${fmtDate(it.createdAt)}`),
+    el("div", { class: "meta" }, `Last edited ${fmtDate(it.modifiedAt)} by ${fv.memberName(it.modifiedBy)} · Created ${fmtDate(it.createdAt)}${it.source?.importedAt ? ` · Imported from ${SOURCES[it.source.app] || "a file"} ${fmtDate(it.source.importedAt)}` : ""}`),
     canEdit ? el("div", { class: "row", style: "margin-top:18px" }, el("button", { class: "btn danger sm", onclick: async () => {
       if (await confirmDialog("Delete item?", vault.type === "shared" ? `"${it.title}" will be deleted for everyone in "${vault.name}".` : `Delete "${it.title}"?`, "Delete")) {
         await fv.deleteItem(it.vaultId, it.id); state.selected = null; state.showDetail = false; render(); toast("Deleted"); syncSoon();
@@ -956,15 +968,75 @@ async function helpRecoverDialog() {
   } }]);
 }
 
+// ---------------- import from other password managers ----------------
+const IMPORT_HOW = {
+  bitwarden: { title: "Bitwarden", file: ".json", accept: ".json,.zip",
+    steps: ["Open the Bitwarden web vault or desktop app.", "Tools (or Settings → Vault) → Export vault.", "File format: “.json” — not “.json (Encrypted)”.", "Enter your Bitwarden master password → Export."],
+    note: "Brings passwords, 2FA codes, notes, cards, identities and passkeys." },
+  "1password": { title: "1Password", file: ".1pux", accept: ".1pux,.zip,.csv",
+    steps: ["Open the 1Password desktop app (Mac or Windows).", "File → Export → choose your account.", "Format: 1PUX → Export Data."],
+    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of exports; they'll move through Credential Exchange in FamVault's phone app." },
+  google: { title: "Google Password Manager", file: ".csv", accept: ".csv",
+    steps: ["Go to passwords.google.com (or Chrome → Settings → Passwords).", "Settings ⚙ → Export passwords → Download file.", "Confirm with your Google password or phone."],
+    note: "Brings website passwords and notes. Google only moves passkeys app-to-app on Android (Credential Exchange), which FamVault's phone app will use." },
+  other: { title: "Other", file: ".csv or .json", accept: ".csv,.json",
+    steps: ["Export a CSV from any password manager or browser (columns like name, url, username, password), or a Credential Exchange (.json) file."],
+    note: "Credential Exchange files can include passkeys." },
+};
+async function importDialog(sourceKey = null) {
+  const vaults = writableVaults();
+  if (!vaults.length) return toast("No vault to import into yet");
+  const vsel = el("select", {}, vaults.map((v) => el("option", { value: v.vaultId }, v.name)));
+  const body = el("div", { class: "stack" });
+  let parsed = null, plan = null;
+  const tiles = () => el("div", { class: "import-tiles" }, Object.entries(IMPORT_HOW).map(([k, h]) =>
+    el("button", { type: "button", class: "import-tile" + (k === sourceKey ? " on" : ""), onclick: () => { sourceKey = k; parsed = plan = null; draw(); } },
+      el("b", {}, h.title), el("span", { class: "small muted" }, h.file))));
+  const fileInput = el("input", { type: "file", class: "hidden", onchange: async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      parsed = await readImport({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+      plan = await fv.importItems(parsed.items, vsel.value, { dryRun: true });
+    } catch (err) { parsed = plan = null; toast(errMsg(err)); }
+    e.target.value = ""; draw();
+  } });
+  vsel.addEventListener("change", async () => { if (parsed) { plan = await fv.importItems(parsed.items, vsel.value, { dryRun: true }); draw(); } });
+  const draw = () => {
+    const h = sourceKey && IMPORT_HOW[sourceKey];
+    body.replaceChildren(...[
+      el("p", { style: "margin:0" }, "Where are your passwords now?"), tiles(),
+      h ? el("div", { class: "card stack" }, el("b", {}, `1. Export from ${h.title}`), el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.steps.map((t) => el("li", {}, t))),
+        el("div", { class: "small muted" }, h.note)) : null,
+      h ? el("div", { class: "card stack" }, el("b", {}, "2. Choose the file"), lab("Import into", vsel),
+        el("button", { type: "button", class: "btn", onclick: () => { fileInput.accept = h.accept; fileInput.click(); } }, icon("import"), parsed ? "Choose a different file" : `Choose the ${h.file} file…`),
+        el("div", { class: "small faint" }, "The file is read on this device only. Nothing is uploaded until it's encrypted.")) : null,
+      plan ? el("div", { class: "card stack import-plan" }, el("b", {}, `3. Found ${parsed.items.length} item${parsed.items.length === 1 ? "" : "s"} in your ${SOURCES[parsed.source]} export`),
+        el("div", { class: "plan-row" }, stat(plan.added, "new"), stat(plan.updated, "updated"), stat(plan.unchanged, "already up to date"), stat(plan.passkeys, plan.passkeys === 1 ? "passkey" : "passkeys")),
+        parsed.skipped ? el("div", { class: "small muted" }, `${parsed.skipped} skipped (deleted, archived or unsupported items).`) : null,
+        plan.changes.some((c) => c.action === "update" && c.password) ? el("div", { class: "small muted" }, "Changed passwords are updated; the old ones stay in each item's password history.") : null,
+        ...parsed.warnings.map((w) => el("div", { class: "warnbox small" }, w))) : null,
+      fileInput].filter(Boolean));
+    body.querySelector(".import-plan")?.scrollIntoView({ block: "nearest" });
+  };
+  const stat = (n, label) => el("div", { class: "stat" }, el("div", { class: "n" }, String(n)), el("div", { class: "small muted" }, label));
+  draw();
+  await dialog("Import passwords & passkeys", body, [{ label: "Cancel" }, { label: "Import", cls: "primary", onClick: async () => {
+    if (!plan) { toast(sourceKey ? "Choose the export file first" : "Pick where your passwords are now"); return false; }
+    if (!plan.added && !plan.updated) { toast("Everything is already up to date"); return; }
+    try {
+      const r = await fv.importItems(parsed.items, vsel.value);
+      state.view = "items"; state.filter = vsel.value; render(); syncSoon();
+      await dialog("Import finished", el("div", { class: "stack" }, el("p", { style: "margin:0" }, `${r.added} added, ${r.updated} updated${r.passkeys ? `, ${r.passkeys} passkey${r.passkeys === 1 ? "" : "s"} saved` : ""}.`),
+        el("div", { class: "warnbox small" }, "Now delete the export file from your Downloads (and empty the bin): it holds your passwords unencrypted."),
+        el("div", { class: "small muted" }, "To pick up later changes, export again and import the new file — FamVault updates what changed and skips the rest.")), [{ label: "Done", cls: "primary" }]);
+    } catch (e) { toast(errMsg(e)); return false; }
+  } }]);
+}
+
 // ---------------- settings ----------------
 function settingsPage() {
   const autolock = el("select", { onchange: (e) => { prefs.autolockMin = +e.target.value; savePrefs(); toast("Saved"); } }, [1, 5, 10, 30, 60, 240].map((n) => el("option", { value: n }, n < 60 ? `${n} minute${n > 1 ? "s" : ""}` : `${n / 60} hour${n > 60 ? "s" : ""}`)));
   autolock.value = prefs.autolockMin;
-  const importVault = el("select", {}, writableVaults().map((v) => el("option", { value: v.vaultId }, v.name)));
-  const file = el("input", { type: "file", accept: ".csv,text/csv", class: "hidden", onchange: async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    try { const n = await fv.importCsv(await f.text(), importVault.value); toast(`Imported ${n} items`); render(); syncSoon(); } catch (err) { toast(errMsg(err)); }
-  } });
   return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
     el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), `${storageOf()}: ${fv.me.email}`))),
       el("div", { class: "row", style: "flex-wrap:wrap" },
@@ -981,9 +1053,9 @@ function settingsPage() {
         } }, "Remove from this device"))),
     el("div", { class: "card stack" }, el("b", {}, "Moving to a new phone"),
       el("div", { class: "small muted" }, `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
-    el("div", { class: "card stack" }, el("b", {}, "Import"), el("div", { class: "small muted" }, "Import a CSV export from 1Password, Bitwarden, Chrome or similar."),
-      el("div", { class: "row" }, el("div", { class: "grow" }, importVault), el("button", { class: "btn", onclick: () => file.click() }, "Choose CSV…"), file),
-      el("div", { class: "small warnbox" }, "Delete the CSV file after importing — it contains your passwords in plain text.")),
+    el("div", { class: "card stack" }, el("b", {}, "Import passwords & passkeys"),
+      el("div", { class: "small muted" }, "Bring everything in from Bitwarden, 1Password or Google Password Manager. Import again any time to pick up changes — nothing is duplicated."),
+      el("div", {}, el("button", { class: "btn sm primary", onclick: () => importDialog() }, icon("import"), "Import…"))),
     el("div", { class: "card stack" }, el("b", {}, "Export"),
       el("div", { class: "row", style: "flex-wrap:wrap" },
         el("button", { class: "btn sm", onclick: async () => {
