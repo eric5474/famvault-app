@@ -368,7 +368,9 @@ export class FamVault {
     return C.decryptJSON(k, r.enc, itemAad(file.vaultId, id, r.kv));
   }
 
+  #viewGen = 0;
   async #rebuildViews() {
+    const gen = ++this.#viewGen; // a slower, older rebuild must not overwrite a newer one
     const vaults = [], items = [];
     for (const rec of await this.#allVaultRecs()) {
       const f = rec.remote;
@@ -396,6 +398,7 @@ export class FamVault {
     }
     vaults.sort((a, b) => (a.type === "personal" ? -1 : b.type === "personal" ? 1 : a.name.localeCompare(b.name)));
     items.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    if (gen !== this.#viewGen) return;
     this.vaults = vaults; this.items = items;
   }
   vault(vaultId) { return this.vaults.find((v) => v.vaultId === vaultId); }
