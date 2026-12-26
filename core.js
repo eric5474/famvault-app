@@ -1002,14 +1002,18 @@ export class FamVault {
       const pk = new Map((match.passkeys || []).map((p) => [p.credentialId, p]));
       for (const p of it.passkeys) pk.set(p.credentialId, { ...pk.get(p.credentialId), ...p });
       const next = { ...match };
-      for (const k of SAME) if (it[k] !== undefined && it[k] !== "" && it[k] !== match[k]) next[k] = it[k];
+      // Same app as last time: take its values. A different app (e.g. Google's copy of a login that
+      // came from 1Password): keep the name and notes you have, fill gaps, take a changed password.
+      const sameApp = !match.source?.app || match.source.app === it.source?.app;
+      const KEYS = sameApp ? SAME : SAME.filter((k) => !["type", "title", "notes", "url"].includes(k));
+      for (const k of KEYS) if (it[k] !== undefined && it[k] !== "" && it[k] !== match[k] && (sameApp || k === "password" || !match[k])) next[k] = it[k];
       next.passkeys = [...pk.values()];
-      if (it.fields.length) next.fields = it.fields;
-      if (it.urls?.length) next.urls = it.urls;
+      if (it.fields.length) next.fields = sameApp ? it.fields : [...(match.fields || []), ...it.fields.filter((f) => !(match.fields || []).some((m) => m.label === f.label && m.value === f.value))];
+      if (it.urls?.length && sameApp) next.urls = it.urls;
       const changed = SAME.some((k) => next[k] !== match[k]) || C.canonical(next.passkeys || []) !== C.canonical(match.passkeys || []) || C.canonical(next.fields || []) !== C.canonical(match.fields || []);
       if (!changed) { out.unchanged++; continue; }
       out.updated++; out.changes.push({ action: "update", title: it.title, password: next.password !== match.password });
-      if (!dryRun) await this.saveItem({ ...next, source: { ...(match.source || it.source), app: it.source?.app || match.source?.app, id: it.source?.id || match.source?.id, importedAt: nowMs() } });
+      if (!dryRun) await this.saveItem({ ...next, source: sameApp ? { ...(match.source || it.source), app: it.source?.app || match.source?.app, id: it.source?.id || match.source?.id, importedAt: nowMs() } : { ...match.source, importedAt: nowMs() } });
     }
     return out;
   }

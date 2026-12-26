@@ -681,7 +681,7 @@ function detailPane() {
     it.passkeys?.length ? el("div", {}, el("div", { class: "section-title" }, `Passkey${it.passkeys.length > 1 ? "s" : ""}`),
       el("div", { class: "fields" }, it.passkeys.map((p) => el("div", { class: "f" }, el("span", { class: "pk-ico" }, icon("passkey")),
         el("div", { class: "grow" }, el("div", { class: "lbl" }, p.rpId), el("div", { class: "val" }, p.userName || p.userDisplayName || "Passkey"),
-          el("div", { class: "small faint" }, `Saved ${p.createdAt ? fmtDate(p.createdAt) : ""}${p.format ? ` · from ${SOURCES[p.format] || p.format}` : ""}`))))),
+          el("div", { class: "small faint" }, [p.createdAt ? `Created ${fmtDate(p.createdAt)}` : "", p.format ? `from ${SOURCES[p.format] || p.format}` : ""].filter(Boolean).join(" · ")))))),
       el("div", { class: "small muted", style: "margin-top:6px" }, "Stored encrypted with this item. FamVault's phone apps will sign in with it; in a browser, websites ask the password manager built into your phone or computer instead.")) : null,
     it.notes ? el("div", {}, el("div", { class: "section-title" }, "Notes"), el("div", { class: "card", style: "white-space:pre-wrap;word-break:break-word" }, it.notes)) : null,
     it.passwordHistory?.length ? el("details", {}, el("summary", { class: "section-title", style: "cursor:pointer" }, `Password history (${it.passwordHistory.length})`),

@@ -29,7 +29,14 @@ const blank = (o) => ({ type: "login", title: "", url: "", username: "", passwor
 
 const txt = new TextDecoder();
 const str = (v) => (v === undefined || v === null ? "" : String(v));
-const val = (x) => (x && typeof x === "object" && "value" in x ? str(x.value) : str(x));
+const val = (x) => {
+  if (x && typeof x === "object" && "value" in x) x = x.value;
+  if (x && typeof x === "object" && "year" in x && "month" in x) return `${String(x.month).padStart(2, "0")}/${String(x.year).slice(-2)}`;
+  return str(x);
+};
+/** Fields whose values should be hidden until revealed. */
+const SECRETISH = /pass(word|phrase|code)?\b|\bpin\b|secret|private key|cvv|security code|verification|answer|credential|token|api key|license key|licence key|account number|routing|\bssn\b|social security/i;
+const humanize = (k) => str(k).replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase()).trim();
 
 /**
  * @param {{name: string, bytes: Uint8Array}} file
@@ -108,6 +115,7 @@ function opValue(v) {
   if ("monthYear" in v) { const m = String(v.monthYear); return m.length >= 6 ? `${m.slice(4, 6)}/${m.slice(2, 4)}` : m; }
   if ("date" in v && typeof v.date === "number") return new Date(v.date * 1000).toISOString().slice(0, 10);
   if ("address" in v && v.address) return [v.address.street, v.address.city, v.address.state, v.address.zip, v.address.country].filter(Boolean).join(", ");
+  if ("sshKey" in v && v.sshKey) return str(v.sshKey.privateKey);
   if ("email" in v && v.email && typeof v.email === "object") return str(v.email.email_address);
   const k = Object.keys(v)[0];
   return k ? str(v[k]) : "";
@@ -138,7 +146,8 @@ function from1pux(data) {
         if (id === "cardholder") { card.cardholder = value; continue; }
         if (id === "pin") { card.pin = value; continue; }
       }
-      fields.push({ label: str(f.title) || str(sec.title) || "Field", value, secret: "concealed" in v || "creditCardNumber" in v });
+      const label = str(f.title) || str(sec.title) || (/^[a-z][a-z0-9_ -]*$/i.test(str(f.id)) && !/^(section_|totp_)/i.test(str(f.id)) ? humanize(f.id) : "") || "Field";
+      fields.push({ label, value, secret: "concealed" in v || "creditCardNumber" in v || "sshKey" in v || SECRETISH.test(label) });
     }
     if (vault.attrs?.name && (data.accounts.length > 1 || (acct.vaults || []).length > 1)) fields.unshift({ label: "Vault (1Password)", value: str(vault.attrs.name), secret: false });
     const base = { title: str(o.title), notes: str(d.notesPlain), favorite: !!it.favIndex, fields, totp, source: { app: "1password", id: str(it.uuid) } };
@@ -175,11 +184,30 @@ function fromCxf(data) {
         Object.assign(out, { type: "card", cardNumber: val(c.number).replace(/\s+/g, ""), cardholder: val(c.fullName), cvv: val(c.verificationNumber), pin: val(c.pin) });
         const e = val(c.expiryDate).match(/^(\d{4})-(\d{2})/); if (e) out.expiry = `${e[2]}/${e[1].slice(2)}`;
       } else if (c.type === "custom-fields") {
-        for (const f of c.fields || []) if (val(f)) out.fields.push({ label: str(f.label) || "Field", value: val(f), secret: f.fieldType === "concealed-string" });
-      } else used = false;
+        for (const f of c.fields || []) if (val(f)) out.fields.push({ label: str(f.label) || "Field", value: val(f), secret: f.fieldType === "concealed-string" || SECRETISH.test(str(f.label)) });
+      } else if (c.type === "generated-password") {
+        if (!out.password) out.password = str(c.password);
+      } else if (c.type === "ssh-key") {
+        out.fields.push({ label: "SSH private key", value: str(c.privateKey), secret: true }, ...(c.keyType ? [{ label: "Key type", value: str(c.keyType), secret: false }] : []), ...(c.keyComment ? [{ label: "Comment", value: str(c.keyComment), secret: false }] : []));
+      } else if (c.type === "item-reference" || c.type === "file") {
+        used = false;
+      } else {
+        // address, api-key, drivers-license, identity-document, passport, person-name, wifi and future kinds:
+        // keep every filled-in field, labelled from the standard's field names
+        let any = false;
+        for (const [k, f] of Object.entries(c)) {
+          if (k === "type" || k === "extensions" || k === "id") continue;
+          const v = val(f);
+          if (!v || typeof (f?.value ?? f) === "object" && !("value" in (f || {}))) continue;
+          const label = str(f?.label) || humanize(k);
+          out.fields.push({ label: `${humanize(c.type)}: ${label}`.replace(/^(.+): \1$/i, "$1"), value: v, secret: f?.fieldType === "concealed-string" || SECRETISH.test(label) });
+          any = true;
+        }
+        used = any;
+      }
     }
-    if (!used) { skipped++; continue; }
-    if (out.type === "login" && !out.username && !out.password && !out.passkeys.length && out.notes) out.type = "note";
+    if (!used && !out.fields.length) { skipped++; continue; }
+    if (out.type === "login" && !out.username && !out.password && !out.passkeys.length && (out.notes || out.fields.length)) out.type = "note";
     items.push(out);
   }
   if (items.some((i) => i.passkeys.length)) warnings.push("Delete the export file after importing: it holds passkeys' private keys.");
@@ -191,6 +219,8 @@ function fromCsv(text) {
   const rows = parseCsv(text).filter((r) => r.some((c) => c.trim()));
   if (rows.length < 1) throw new Error("That file is empty");
   const head = rows[0].map((h) => h.trim().toLowerCase());
+  if (head.includes("uuid") && head.includes("title") && (head.includes("scope") || head.includes("autosubmit"))) return from1Password7Win(rows);
+  if (head.includes("title") && head.includes("type") && rows[0].some((h) => /^.+\([a-z_]+\)$/i.test(h.trim()))) return from1Password7Mac(rows);
   const col = (...names) => head.findIndex((h) => names.includes(h));
   let source = "csv";
   if (head.includes("login_uri") || head.includes("login_password")) source = "bitwarden";
@@ -215,6 +245,69 @@ function fromCsv(text) {
   }
   const warnings = ["Delete the CSV file after importing — it contains your passwords in plain text."];
   return { source, items, skipped, warnings };
+}
+
+// 1Password 7 for Windows CSV: UUID, TITLE, USERNAME, PASSWORD, URL, NOTES and "N: LABEL" / "<section> N: LABEL" columns.
+function from1Password7Win(rows) {
+  const head = rows[0].map((h) => h.trim());
+  const H = head.map((h) => h.toUpperCase());
+  const idx = (n) => H.indexOf(n);
+  const fixed = new Set(["UUID", "TITLE", "USERNAME", "PASSWORD", "URL", "URLS", "NOTES", "TAGS", "SCOPE", "AUTOSUBMIT", "EMAIL", "MASTER-PASSWORD", "ACCOUNT-KEY"]);
+  const items = [];
+  for (const r of rows.slice(1)) {
+    const g = (i) => (i >= 0 ? (r[i] || "").trim() : "");
+    const fields = [], card = {};
+    head.forEach((h, i) => {
+      const v = g(i); if (!v || fixed.has(H[i]) || /^SECTION \d+:/.test(H[i])) return;
+      const label = h.replace(/^[^:]*?\d+:\s*/, "").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+      const L = label.toLowerCase();
+      if (L === "cardholder name") card.cardholder = v; else if (L === "number" && /^[\d -]{12,}$/.test(v)) card.cardNumber = v.replace(/\D/g, "");
+      else if (L === "verification number") card.cvv = v; else if (L === "expiry date") { const d = new Date(v); card.expiry = isNaN(d) ? v : `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getFullYear()).slice(-2)}`; }
+      else if (L === "pin") card.pin = v;
+      else fields.push({ label, value: v, secret: SECRETISH.test(label) });
+    });
+    if (g(idx("ACCOUNT-KEY"))) fields.push({ label: "1Password account key", value: g(idx("ACCOUNT-KEY")), secret: true });
+    const base = { title: g(idx("TITLE")) || "Imported", notes: g(idx("NOTES")), fields, source: { app: "1password", id: g(idx("UUID")) || undefined } };
+    const url = g(idx("URL")) || g(idx("URLS")).split(/\s+/)[0];
+    if (card.cardNumber) items.push(blank({ ...base, type: "card", ...card }));
+    else if (g(idx("USERNAME")) || g(idx("PASSWORD")) || url) items.push(blank({ ...base, type: "login", username: g(idx("USERNAME")) || g(idx("EMAIL")), password: g(idx("PASSWORD")), url }));
+    else items.push(blank({ ...base, type: "note" }));
+  }
+  return { source: "1password", items, skipped: 0, warnings: ["Delete the CSV file after importing — it contains your passwords in plain text."] };
+}
+
+// 1Password 7 for Mac CSV: Title, Type, Username, Password, URL, Notes and "label(key)" columns for every field.
+function from1Password7Mac(rows) {
+  const head = rows[0].map((h) => h.trim());
+  const at = (name) => head.findIndex((h) => h.toLowerCase() === name);
+  const skip = new Set(["title", "type", "username", "password", "url", "urls", "notes", "tags", "created date", "modified date"]);
+  const items = [];
+  for (const r of rows.slice(1)) {
+    const g = (i) => (i >= 0 ? (r[i] || "").trim() : "");
+    const type = g(at("type")).toLowerCase();
+    const fields = [], card = {};
+    head.forEach((h, i) => {
+      const v = g(i); if (!v || skip.has(h.toLowerCase())) return;
+      const m = h.match(/^(.*)\(([a-z_]+)\)$/i);
+      const label = (m ? m[1] : h).trim(), key = m ? m[2].toLowerCase() : "";
+      if (key === "username" && v === g(at("username"))) return;
+      if (key === "password" && v === g(at("password"))) return;
+      if (key === "birthdate" && fields.some((f) => f.value === v)) return;
+      if (type === "credit card") {
+        if (key === "cardholder") return void (card.cardholder = v);
+        if (key === "ccnum") return void (card.cardNumber = v.replace(/\D/g, ""));
+        if (key === "cvv") return void (card.cvv = v);
+        if (key === "pin") return void (card.pin = v);
+        if (key === "expiry") { const e = v.match(/^(\d{1,2})\/(\d{2,4})$/); return void (card.expiry = e ? `${e[1].padStart(2, "0")}/${e[2].slice(-2)}` : v); }
+      }
+      fields.push({ label: label.replace(/^./, (c) => c.toUpperCase()), value: v, secret: SECRETISH.test(label) });
+    });
+    const base = { title: g(at("title")) || "Imported", notes: g(at("notes")), fields, source: { app: "1password" } };
+    if (type === "credit card") items.push(blank({ ...base, type: "card", ...card }));
+    else if (type === "login" || type === "password" || g(at("password"))) items.push(blank({ ...base, type: "login", username: g(at("username")), password: g(at("password")), url: g(at("url")) || g(at("urls")).split(/\s+/)[0] }));
+    else items.push(blank({ ...base, type: "note" }));
+  }
+  return { source: "1password", items, skipped: 0, warnings: ["Delete the CSV file after importing — it contains your passwords in plain text."] };
 }
 
 export function hostOf(u) {
