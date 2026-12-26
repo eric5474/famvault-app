@@ -231,3 +231,5 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 .pk-ico { color: var(--accent); align-self: center; margin-right: 4px; }
 .row-pk { color: var(--muted); display: inline-flex; }
 @media (max-width: 520px) { .plan-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.import-direct { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }

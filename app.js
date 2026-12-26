@@ -6,6 +6,7 @@ import { GoogleDrive } from "./drive.js";
 import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
 import { readImport, SOURCES } from "./importers.js";
+import { native } from "./native.js";
 import { createAuth, AuthNeeded } from "./auth.js";
 import config from "./config.js";
 
@@ -250,7 +251,16 @@ function authShell(...content) { $app.replaceChildren(el("div", { class: "auth" 
 
 // ---------------- start-up & sign-in ----------------
 async function boot() {
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && location.protocol === "https:" && !native.available) navigator.serviceWorker.register("sw.js").catch(() => {});
+  // Android back button: close the top dialog, then the open item, then go back to the list
+  native.onBack(() => {
+    const ov = [...document.querySelectorAll(".overlay")].pop();
+    if (ov) { ov.querySelector("header .icon-btn")?.click(); return true; }
+    if (!fv.unlocked) return false;
+    if (state.editing || state.showDetail) { state.editing = null; state.showDetail = false; render(); return true; }
+    if (state.view !== "items") { go("items"); return true; }
+    return false;
+  });
   if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open FamVault over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
   if (!auth.enabled.length) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of FamVault isn't configured yet: add a Google and/or Microsoft client ID to config.js (see README)."));
   const dev = await fv.deviceInfo();
@@ -774,7 +784,7 @@ async function joinVaultDialog() {
     const p = inv?.provider;
     hint.textContent = !p ? "" : p !== home() && !fv.links[p]
       ? `This vault is kept in ${inv.ownerName}'s ${STORAGE_NAME[p]}. You'll be asked to sign in to ${PROVIDERS[p]} once (any ${PROVIDERS[p]} account; tell ${inv.ownerName} which email so they can add it).`
-      : p === "google" ? "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file."
+      : p === "google" ? (auth.mode === "android" ? "If FamVault says it can't find the vault, open it once in FamVault on a computer or in the phone's browser — Google then lets this app open it too." : "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file.")
       : auth.microsoft.hasShared() ? "" : "Microsoft will ask once to let FamVault open files people share with you. FamVault only opens the vault files you choose.";
   };
   code.ta.addEventListener("input", updateHint);
@@ -975,10 +985,10 @@ const IMPORT_HOW = {
     note: "Brings passwords, 2FA codes, notes, cards, identities and passkeys." },
   "1password": { title: "1Password", file: ".1pux", accept: ".1pux,.zip,.csv",
     steps: ["Open the 1Password desktop app (Mac or Windows).", "File → Export → choose your account.", "Format: 1PUX → Export Data."],
-    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of exports; they'll move through Credential Exchange in FamVault's phone app." },
+    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of export files — to bring passkeys too, use “Import → Directly from an app on this phone” in FamVault's Android app." },
   google: { title: "Google Password Manager", file: ".csv", accept: ".csv",
     steps: ["Go to passwords.google.com (or Chrome → Settings → Passwords).", "Settings ⚙ → Export passwords → Download file.", "Confirm with your Google password or phone."],
-    note: "Brings website passwords and notes. Google only moves passkeys app-to-app on Android (Credential Exchange), which FamVault's phone app will use." },
+    note: "Brings website passwords and notes. Google only hands over passkeys app-to-app: use “Import → Directly from an app on this phone” in FamVault's Android app." },
   other: { title: "Other", file: ".csv or .json", accept: ".csv,.json",
     steps: ["Export a CSV from any password manager or browser (columns like name, url, username, password), or a Credential Exchange (.json) file."],
     note: "Credential Exchange files can include passkeys." },
@@ -1001,16 +1011,37 @@ async function importDialog(sourceKey = null) {
     e.target.value = ""; draw();
   } });
   vsel.addEventListener("change", async () => { if (parsed) { plan = await fv.importItems(parsed.items, vsel.value, { dryRun: true }); draw(); } });
+  const fromApps = async () => {
+    try {
+      const r = await native.call("importFromApps");
+      if (!r.ok) { if (r.code !== "cancelled") toast(r.message); return; }
+      const text = await (await fetch(r.url, { cache: "no-store" })).text();
+      parsed = await readImport({ name: "transfer.cxf.json", bytes: new TextEncoder().encode(text) });
+      const key = { "1Password": "1password", "Google Password Manager": "google", Bitwarden: "bitwarden", Dashlane: "dashlane" }[r.fromApp] || "cxf";
+      for (const it of parsed.items) it.source = { ...it.source, app: key };
+      for (const it of parsed.items) for (const pk of it.passkeys) pk.format = key;
+      parsed.source = key; parsed.fromApp = r.fromApp;
+      parsed.warnings = parsed.warnings.filter((w) => !/Delete the export file/.test(w));
+      sourceKey = "phone";
+      plan = await fv.importItems(parsed.items, vsel.value, { dryRun: true });
+    } catch (e) { parsed = plan = null; toast(errMsg(e)); }
+    draw();
+  };
   const draw = () => {
     const h = sourceKey && IMPORT_HOW[sourceKey];
     body.replaceChildren(...[
-      el("p", { style: "margin:0" }, "Where are your passwords now?"), tiles(),
+      native.canImportFromApps ? el("div", { class: "card stack import-direct" },
+        el("b", {}, "Directly from an app on this phone"),
+        el("div", { class: "small muted" }, "Moves passwords and passkeys straight from 1Password, Google Password Manager, Bitwarden or Dashlane — no file. Android asks which app, then that app asks you to approve."),
+        lab("Import into", sourceKey === "phone" ? el("span", {}, vaultName(vsel.value)) : vsel),
+        el("div", {}, el("button", { type: "button", class: "btn primary", onclick: fromApps }, icon("import"), parsed && sourceKey === "phone" ? "Choose another app…" : "Choose app…"))) : null,
+      el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h ? el("div", { class: "card stack" }, el("b", {}, `1. Export from ${h.title}`), el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.steps.map((t) => el("li", {}, t))),
         el("div", { class: "small muted" }, h.note)) : null,
       h ? el("div", { class: "card stack" }, el("b", {}, "2. Choose the file"), lab("Import into", vsel),
         el("button", { type: "button", class: "btn", onclick: () => { fileInput.accept = h.accept; fileInput.click(); } }, icon("import"), parsed ? "Choose a different file" : `Choose the ${h.file} file…`),
         el("div", { class: "small faint" }, "The file is read on this device only. Nothing is uploaded until it's encrypted.")) : null,
-      plan ? el("div", { class: "card stack import-plan" }, el("b", {}, `3. Found ${parsed.items.length} item${parsed.items.length === 1 ? "" : "s"} in your ${SOURCES[parsed.source]} export`),
+      plan ? el("div", { class: "card stack import-plan" }, el("b", {}, parsed.fromApp ? `Found ${parsed.items.length} item${parsed.items.length === 1 ? "" : "s"} in ${parsed.fromApp}` : `3. Found ${parsed.items.length} item${parsed.items.length === 1 ? "" : "s"} in your ${SOURCES[parsed.source] || "export"} file`),
         el("div", { class: "plan-row" }, stat(plan.added, "new"), stat(plan.updated, "updated"), stat(plan.unchanged, "already up to date"), stat(plan.passkeys, plan.passkeys === 1 ? "passkey" : "passkeys")),
         parsed.skipped ? el("div", { class: "small muted" }, `${parsed.skipped} skipped (deleted, archived or unsupported items).`) : null,
         plan.changes.some((c) => c.action === "update" && c.password) ? el("div", { class: "small muted" }, "Changed passwords are updated; the old ones stay in each item's password history.") : null,
@@ -1027,8 +1058,9 @@ async function importDialog(sourceKey = null) {
       const r = await fv.importItems(parsed.items, vsel.value);
       state.view = "items"; state.filter = vsel.value; render(); syncSoon();
       await dialog("Import finished", el("div", { class: "stack" }, el("p", { style: "margin:0" }, `${r.added} added, ${r.updated} updated${r.passkeys ? `, ${r.passkeys} passkey${r.passkeys === 1 ? "" : "s"} saved` : ""}.`),
-        el("div", { class: "warnbox small" }, "Now delete the export file from your Downloads (and empty the bin): it holds your passwords unencrypted."),
-        el("div", { class: "small muted" }, "To pick up later changes, export again and import the new file — FamVault updates what changed and skips the rest.")), [{ label: "Done", cls: "primary" }]);
+        parsed.fromApp ? el("div", { class: "small muted" }, `Everything is now stored in FamVault. You can keep using ${parsed.fromApp} or uninstall it — your passkeys stay here.`)
+          : el("div", { class: "warnbox small" }, "Now delete the export file from your Downloads (and empty the bin): it holds your passwords unencrypted."),
+        el("div", { class: "small muted" }, parsed.fromApp ? `To pick up later changes, run Import → Directly from an app again and choose ${parsed.fromApp} — FamVault updates what changed and skips the rest.` : "To pick up later changes, export again and import the new file — FamVault updates what changed and skips the rest.")), [{ label: "Done", cls: "primary" }]);
     } catch (e) { toast(errMsg(e)); return false; }
   } }]);
 }

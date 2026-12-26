@@ -4,6 +4,7 @@
 //   mode "mock": the local emulators in dev/mock-drive.mjs, for testing.
 // Tokens are kept in sessionStorage only (gone when the browser tab closes).
 import { VAULT_MIME } from "./drive.js";
+import { native } from "./native.js";
 
 export const GOOGLE_SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file";
 export const MS_SCOPES = "openid profile offline_access User.Read Files.ReadWrite.AppFolder";
@@ -40,6 +41,7 @@ function tokenSlot(key) {
 const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export function createAuth(config) {
+  if (native.available && config.mode !== "mock") return createNativeAuth(config);
   const mock = config.mode === "mock";
   const enabled = mock ? (config.providers || ["google", "microsoft"])
     : [config.googleClientId && "google", config.microsoftClientId && "microsoft"].filter(Boolean);
@@ -180,4 +182,56 @@ export function createAuth(config) {
   };
 
   return { mode: mock ? "mock" : "live", enabled, google, microsoft, of: (p) => (p === "microsoft" ? microsoft : google) };
+}
+
+// ---------------- inside the FamVault Android app ----------------
+// Google blocks its sign-in pages inside app WebViews, so the app signs in natively and hands
+// the page a Drive / OneDrive access token. Tokens stay in memory and sessionStorage only.
+function createNativeAuth(config) {
+  const g = tokenSlot("famvault.token");
+  const m = tokenSlot("famvault.token.ms");
+  const fail = (r) => { const e = new Error(r.message || "Sign-in failed"); e.code = r.code; throw e; };
+  const google = {
+    provider: "google",
+    hasToken: () => g.fresh(),
+    async signIn({ hint, email } = {}) {
+      const r = await native.call("signInGoogle", hint || email || "");
+      if (!r.ok) fail(r);
+      g.set({ value: r.accessToken, exp: Date.now() + r.expiresIn * 1000 });
+    },
+    async getToken() { if (g.fresh()) return g.get().value; throw new AuthNeeded("google"); },
+    signOut() { g.clear(); try { window.FamVaultAndroid.signOutGoogle(); } catch { /* */ } },
+    /** No Google file picker on Android: a vault someone shared opens directly once it has been opened
+     *  on FamVault's website (Drive's permission belongs to the app, not the device). */
+    async pickVaultFile(fileId) { return fileId; },
+  };
+  const microsoft = {
+    provider: "microsoft",
+    hasToken: () => !!m.get() && (m.fresh() || !!m.get().refresh),
+    hasShared: () => !!m.get()?.shared,
+    async signIn({ hint, email } = {}) {
+      const r = await native.call("signInMicrosoft", config.microsoftClientId || "", false, hint || email || "");
+      if (!r.ok) fail(r);
+      m.set({ value: r.accessToken, refresh: r.refreshToken, exp: Date.now() + (r.expiresIn - 60) * 1000, shared: !!r.shared });
+    },
+    async allowShared() {
+      const r = await native.call("signInMicrosoft", config.microsoftClientId || "", true, "");
+      if (!r.ok) fail(r);
+      m.set({ value: r.accessToken, refresh: r.refreshToken, exp: Date.now() + (r.expiresIn - 60) * 1000, shared: true });
+    },
+    async getToken({ shared = false } = {}) {
+      const t = m.get();
+      if (!t) throw new AuthNeeded("microsoft");
+      if (shared && !t.shared) throw new AuthNeeded("microsoft", true);
+      if (t.exp > Date.now()) return t.value;
+      if (t.refresh) {
+        const r = await native.call("refreshMicrosoft", config.microsoftClientId || "", t.refresh, !!t.shared);
+        if (r.ok) { m.set({ value: r.accessToken, refresh: r.refreshToken || t.refresh, exp: Date.now() + (r.expiresIn - 60) * 1000, shared: !!t.shared }); return r.accessToken; }
+      }
+      throw new AuthNeeded("microsoft");
+    },
+    signOut() { m.clear(); },
+  };
+  const enabled = ["google", config.microsoftClientId && "microsoft"].filter(Boolean);
+  return { mode: "android", enabled, google, microsoft, of: (p) => (p === "microsoft" ? microsoft : google) };
 }

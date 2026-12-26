@@ -19,6 +19,7 @@ export const SOURCES = {
   "1password": "1Password",
   google: "Google Password Manager",
   cxf: "Credential Exchange",
+  dashlane: "Dashlane",
   csv: "CSV file",
 };
 
