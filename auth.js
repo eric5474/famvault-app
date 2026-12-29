@@ -181,7 +181,8 @@ export function createAuth(config) {
     signOut() { m.clear(); },
   };
 
-  return { mode: mock ? "mock" : "live", enabled, google, microsoft, of: (p) => (p === "microsoft" ? microsoft : google) };
+  const local = { provider: "local", hasToken: () => true, async signIn() {}, async getToken() { return ""; }, signOut() {} }; // "this device only": nothing to sign in to
+  return { mode: mock ? "mock" : "live", enabled, google, microsoft, local, of: (p) => (p === "microsoft" ? microsoft : p === "local" ? local : google) };
 }
 
 // ---------------- inside the FamVault Android app ----------------
@@ -233,5 +234,6 @@ function createNativeAuth(config) {
     signOut() { m.clear(); },
   };
   const enabled = ["google", config.microsoftClientId && "microsoft"].filter(Boolean);
-  return { mode: "android", enabled, google, microsoft, of: (p) => (p === "microsoft" ? microsoft : google) };
+  const local = { provider: "local", hasToken: () => true, async signIn() {}, async getToken() { return ""; }, signOut() {} };
+  return { mode: "android", enabled, google, microsoft, local, of: (p) => (p === "microsoft" ? microsoft : p === "local" ? local : google) };
 }

@@ -233,3 +233,9 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 @media (max-width: 520px) { .plan-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .import-direct { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+
+.or-line { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; color: var(--muted); font-size: 13px; }
+.or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.btn.provider.local .pmark { color: var(--accent); }
+.sync-chip .pmark { width: 14px; height: 14px; color: currentColor; }
+.backup-card { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }

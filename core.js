@@ -28,8 +28,10 @@ export class FamVaultError extends Error {
   constructor(code, message, extra) { super(message); this.code = code; Object.assign(this, extra); }
 }
 
-export const PROVIDERS = { google: "Google", microsoft: "Microsoft" };
-export const STORAGE_NAME = { google: "Google Drive", microsoft: "OneDrive" };
+export const PROVIDERS = { google: "Google", microsoft: "Microsoft", local: "this device" };
+export const STORAGE_NAME = { google: "Google Drive", microsoft: "OneDrive", local: "this device" };
+/** Providers that store in the cloud (can sync between devices and share). "local" = this device only. */
+export const CLOUD = ["google", "microsoft"];
 
 // ---------------- vault file helpers (pure) ----------------
 function membershipPayload(f) {
@@ -662,12 +664,13 @@ export class FamVault {
   /** A contact as a member of a vault stored with `provider` (uses their email there). */
   #memberFor(c, provider) {
     const email = FamVault.emailFor(c, provider);
-    if (!email) throw new FamVaultError("needs_link", `${c.name} signs in with ${PROVIDERS[c.provider || "google"]}. To join a vault stored in ${STORAGE_NAME[provider]}, they add a ${PROVIDERS[provider]} sign-in (Settings → Linked sign-ins) and send you their card again.`, { contact: c.accountId, provider });
+    if (!email) throw new FamVaultError("needs_link", `${c.name} ${c.provider === "local" ? "keeps FamVault on their device only" : "signs in with " + PROVIDERS[c.provider || "google"]}. To join a vault stored in ${STORAGE_NAME[provider]}, they add a ${PROVIDERS[provider]} sign-in (Settings → Linked sign-ins) and send you their card again.`, { contact: c.accountId, provider });
     return { ...c, email };
   }
 
   async createSharedVault(name, memberIds = []) {
     const provider = this.provider || "google";
+    if (provider === "local") throw new FamVaultError("needs_cloud", "Shared vaults live in Google Drive or OneDrive. Move your FamVault there first: Settings → Back up & sync.");
     const members = [this.me, ...memberIds.map((id) => this.#memberFor(this.#contact(id), provider))];
     const vaultId = C.newId();
     const vkRaw = C.randomBytes(32);
@@ -928,6 +931,52 @@ export class FamVault {
     if (helperIds.length >= f.recovery.threshold) await this.setupRecovery(helperIds, f.recovery.threshold);
     else await this.syncAccount();
     return { secretKey };
+  }
+
+  // ---------- move a "this device only" account to the cloud ----------
+  /**
+   * Copies an account that lives only on this device to Google Drive or OneDrive (already signed in
+   * there), so it's backed up and can sync to other devices and share. Same account, keys, contacts
+   * and Secret Key; the master password is needed because the key lock is tied to the account's email.
+   */
+  async moveToProvider(provider, password) {
+    if (this.provider !== "local") throw new FamVaultError("not_local", "This FamVault is already stored in " + STORAGE_NAME[this.provider]);
+    if (!CLOUD.includes(provider)) throw new FamVaultError("bad_provider", "Choose Google Drive or OneDrive");
+    const drive = this.#driveFor(provider);
+    const who = await drive.whoami();
+    if (await drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `${who.email} already has a FamVault account in ${STORAGE_NAME[provider]}. Use another ${PROVIDERS[provider]} account.`);
+    const f = this._acc.file;
+    const sk = (await this.#device()).secretKey;
+    const old = await C.deriveAccountKeys({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });
+    try { await C.openBundle(old.encKey, f.sealedKeys, `keys:${f.accountId}`); }
+    catch { throw new FamVaultError("wrong_password", "Wrong master password"); }
+
+    await this.syncAll(); // everything saved into the local files first
+    const local = this.drives.local;
+    const prec = await this.#vaultRec(this.data.personal.vaultId);
+    const { content } = await local.read(prec.fileId);
+    const pv = await drive.create({ name: PERSONAL_FILE, appData: true, content });
+
+    const t = nowMs();
+    const salt = C.newAccountSalt();
+    const { encKey } = await C.deriveAccountKeys({ password, secretKey: sk, email: who.email, salt });
+    this.data.personal = { ...this.data.personal, fileId: pv.id, provider };
+    this.data.links = { ...this.data.links, local: { removed: true, updatedAt: t }, [provider]: { email: who.email, updatedAt: t } };
+    const nf = { ...f, email: who.email, provider, kdf: { salt, iterations: C.KDF_ITERATIONS },
+      sealedKeys: await C.sealBundle(encKey, this.keys.bundle, `keys:${f.accountId}`), keysUpdatedAt: t,
+      data: await C.encryptJSON(this.adk, this.data, `data:${f.accountId}`) };
+    const af = await drive.create({ name: ACCOUNT_FILE, appData: true, content: JSON.stringify(nf) });
+
+    const oldFiles = [prec.fileId, this._acc.fileId];
+    this._acc = { fileId: af.id, version: af.version, file: nf, dirty: false };
+    await this.#saveAccount(this._acc);
+    await this.#saveVaultRec({ ...prec, fileId: pv.id, provider, version: pv.version, remote: JSON.parse(content), pending: {}, sent: {}, status: "ok", lastSync: t });
+    await this.#setDevice({ email: who.email, provider });
+    await this.store.del("changesToken:local");
+    this.provider = provider; this.who = { ...who, provider }; this.encKey = encKey;
+    for (const id of oldFiles) { try { await local.remove(id); } catch { /* already gone */ } }
+    await this.#rebuildViews();
+    return who.email;
   }
 
   // ---------- master password ----------

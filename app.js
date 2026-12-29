@@ -1,7 +1,8 @@
 // FamVault web app — serverless: every device keeps the encrypted vault and syncs through
 // each person's own Google Drive or OneDrive. No frameworks, no inline scripts, no innerHTML with user data.
 import * as C from "./crypto.js";
-import { FamVault, FamVaultError, PROVIDERS, STORAGE_NAME } from "./core.js";
+import { FamVault, FamVaultError, PROVIDERS, STORAGE_NAME, CLOUD } from "./core.js";
+import { LocalDrive } from "./localdrive.js";
 import { GoogleDrive } from "./drive.js";
 import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
@@ -12,12 +13,14 @@ import config from "./config.js";
 
 const $app = document.getElementById("app");
 const auth = createAuth(config);
+const store = new IdbStore();
 const fv = new FamVault({
   drives: {
+    local: new LocalDrive({ store }),
     google: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.google.getToken() }),
     microsoft: new OneDrive({ base: config.graphBase || "https://graph.microsoft.com", getToken: (o) => auth.microsoft.getToken(o) }),
   },
-  store: new IdbStore(),
+  store,
 });
 const home = () => fv.provider || "google";
 const storageOf = (p = home()) => STORAGE_NAME[p];
@@ -97,7 +100,9 @@ const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Fa
 function providerMark(p) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", "pmark");
-  s.innerHTML = p === "microsoft"
+  s.innerHTML = p === "local"
+    ? '<rect x="6" y="2" width="12" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="18" r="1.1" fill="currentColor"/>'
+    : p === "microsoft"
     ? '<rect x="2" y="2" width="9.5" height="9.5" fill="#F25022"/><rect x="12.5" y="2" width="9.5" height="9.5" fill="#7FBA00"/><rect x="2" y="12.5" width="9.5" height="9.5" fill="#00A4EF"/><rect x="12.5" y="12.5" width="9.5" height="9.5" fill="#FFB900"/>'
     : '<path fill="#4285F4" d="M22.6 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h5.9a5 5 0 0 1-2.2 3.3v2.7h3.6c2.1-1.9 3.3-4.8 3.3-8.1z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.3-2.7l-3.6-2.7c-1 .7-2.2 1-3.7 1-2.9 0-5.3-1.9-6.2-4.5H2.1v2.8A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.8 14.1a6.6 6.6 0 0 1 0-4.2V7.1H2.1a11 11 0 0 0 0 9.8z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.7l3.2-3.2A11 11 0 0 0 2.1 7.1l3.7 2.8C6.7 7.3 9.1 5.4 12 5.4z"/>'; // static, trusted markup
   return s;
@@ -277,7 +282,7 @@ function renderWelcome() {
   const mockForm = el("div", { class: "hidden" });
   const go = async (p, extra = {}) => {
     err.classList.add("hidden");
-    try { await auth.of(p).signIn(extra); await afterConnect(p); }
+    try { if (p !== "local") await auth.of(p).signIn(extra); await afterConnect(p); }
     catch (e) { err.textContent = errMsg(e); err.classList.remove("hidden"); }
   };
   const button = (p, sub) => el("button", { type: "button", class: `btn block provider ${p}`, disabled: !auth.enabled.includes(p), onclick: () => {
@@ -298,6 +303,9 @@ function renderWelcome() {
       button("google", "Gmail or Google account · stored in Google Drive"),
       button("microsoft", "Outlook, Hotmail, Live or work account · stored in OneDrive")),
     mockForm, err,
+    el("div", { class: "or-line" }, el("span", {}, "or")),
+    el("button", { type: "button", class: "btn block provider local", onclick: () => go("local") }, providerMark("local"),
+      el("span", { class: "grow" }, el("span", { class: "pt" }, "Start without an account"), el("span", { class: "ps" }, "Kept on this device only · connect Google or Microsoft later to back up and sync"))),
     el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. FamVault only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
 }
 
@@ -327,6 +335,14 @@ function renderCreate(who) {
     el("div", { class: "note small" }, "Nobody can reset this password for you. You'll get an Emergency Kit, and you can choose family members who can help you back in."),
     err, el("button", { type: "submit", class: "btn primary block" }, "Create my vault"));
   formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.createAccount({ name: name.value, password: p.a.input.value }); renderEmergencyKit(secretKey, startMain); });
+  if (who.provider === "local") {
+    return authShell(el("h1", {}, "Create your FamVault"),
+      el("div", { class: "signed-in" }, providerMark("local"), el("div", { class: "grow" }, el("b", {}, "On this device only"),
+        el("div", { class: "small muted" }, "No account needed. Your vault is encrypted and stays on this device."))),
+      el("div", { class: "warnbox small" }, "Until you connect Google Drive or OneDrive (Settings → Back up & sync), there's no backup: uninstalling FamVault or clearing its data deletes the vault."),
+      el("div", { class: "spacer" }), form,
+      el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", type: "button", onclick: () => { fv.provider = null; renderWelcome(); } }, "Back"));
+  }
   authShell(el("h1", {}, "Create your FamVault"), signedInAs(who),
     el("p", { class: "small muted" }, `Your encrypted vault will be kept in this account's ${storageOf(who.provider)}.`), form);
 }
@@ -349,7 +365,7 @@ async function renderUnlock() {
   const form = el("form", { class: "stack" }, lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Unlock"));
   formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value }); startMain(); });
   authShell(
-    el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(provider), dev.email))),
+    el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(provider), provider === "local" ? "On this device only" : dev.email))),
     el("div", { class: "spacer" }), form, el("div", { class: "spacer" }),
     el("button", { class: "btn ghost sm block", onclick: async () => {
       if (!auth.of(provider).hasToken()) { try { await auth.of(provider).signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
@@ -363,10 +379,10 @@ function emergencyKitText(secretKey) {
   return `FAMVAULT EMERGENCY KIT
 =======================
 Keep this somewhere safe (printed, in a drawer or safe).
-Anyone with this kit AND your master password AND your ${PROVIDERS[home()]} account can open your vault.
+${home() === "local" ? "Your vault is kept on one device only. The kit plus your master password open it on that device;\nonce you move FamVault to Google Drive or OneDrive they open it on any device." : `Anyone with this kit AND your master password AND your ${PROVIDERS[home()]} account can open your vault.`}
 
 Name:            ${m.name || ""}
-${(PROVIDERS[home()] + " account:").padEnd(17)}${m.email || ""}
+${home() === "local" ? "Stored:          on this device only" : (PROVIDERS[home()] + " account:").padEnd(17) + (m.email || "")}
 Secret Key:      ${secretKey}
 
 Master password: _________________________________ (write by hand, or keep it in your head)
@@ -375,7 +391,7 @@ Created: ${new Date().toLocaleString()}
 
 Web address:     ${appUrl()}
 
-New phone or computer: open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, enter the Secret Key and master password.
+${home() === "local" ? "Back up & sync: in FamVault, Settings → Back up & sync moves your vault to Google Drive or OneDrive." : `New phone or computer: open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, enter the Secret Key and master password.`}
 Forgot your password: tap "Forgot your password?" and ask your recovery helpers to scan your codes.
 `;
 }
@@ -499,6 +515,9 @@ function syncChip() {
   const s = state.sync, pending = fv.vaults.reduce((n, v) => n + (v.pendingCount || 0), 0);
   let text, cls = "";
   const re = s.error?.startsWith("reconnect:") ? s.error.split(":") : null;
+  if (home() === "local" && !re && !s.busy && !fv.vaults.some((v) => v.provider !== "local")) {
+    return el("button", { class: "sync-chip pill", id: "sync-chip", title: "Back up & sync", onclick: () => go("settings") }, providerMark("local"), "On this device only");
+  }
   if (s.busy) text = "Syncing…";
   else if (re) { text = `Reconnect ${STORAGE_NAME[re[1]]}`; cls = "warn"; }
   else if (s.error === "offline") { text = pending ? `Offline · ${pending} change${pending > 1 ? "s" : ""} saved here` : "Offline"; cls = "warn"; }
@@ -573,7 +592,7 @@ function sidebar() {
     link("Settings", "gear", state.view === "settings", () => go("settings")));
   return el("aside", { class: "sidebar" }, brand(), nav,
     el("div", { class: "sidebar-sync" }, syncChip()),
-    el("div", { class: "me" }, avatar(fv.me.name), el("div", { class: "grow" }, el("div", { style: "font-weight:600;font-size:14px" }, fv.me.name), el("div", { class: "small muted" }, fv.me.email)),
+    el("div", { class: "me" }, avatar(fv.me.name), el("div", { class: "grow" }, el("div", { style: "font-weight:600;font-size:14px" }, fv.me.name), el("div", { class: "small muted" }, home() === "local" ? "On this device only" : fv.me.email)),
       el("button", { class: "icon-btn", title: "Lock", onclick: () => lockApp() }, icon("lock"))));
 }
 function tabbar() {
@@ -758,6 +777,12 @@ function contactChecklist(excludeIds = [], provider = null) {
 }
 async function newVaultDialog() {
   const name = el("input", { type: "text", placeholder: "e.g. Family, Streaming, Kids' school" });
+  if (home() === "local") {
+    const r = await dialog("Shared vaults need cloud storage", el("p", { style: "margin:0" }, "A shared vault lives in Google Drive or OneDrive so family members can open it. Move your FamVault there first — it keeps everything you have."),
+      [{ label: "Not now" }, { label: "Back up & sync…", cls: "primary", value: "move" }]);
+    if (r === "move") moveToCloudDialog();
+    return;
+  }
   const list = contactChecklist([], home());
   await dialog("New shared vault", el("div", { class: "stack" }, lab("Vault name", name), el("div", { class: "field" }, el("span", { class: "small muted" }, "Share with (they can view and edit)"), list.node),
     el("div", { class: "small faint" }, `The vault is stored in your ${storageOf()}. You stay the owner: only you can add or remove people.`)),
@@ -1070,21 +1095,22 @@ function settingsPage() {
   const autolock = el("select", { onchange: (e) => { prefs.autolockMin = +e.target.value; savePrefs(); toast("Saved"); } }, [1, 5, 10, 30, 60, 240].map((n) => el("option", { value: n }, n < 60 ? `${n} minute${n > 1 ? "s" : ""}` : `${n / 60} hour${n > 60 ? "s" : ""}`)));
   autolock.value = prefs.autolockMin;
   return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
-    el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), `${storageOf()}: ${fv.me.email}`))),
+    el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), home() === "local" ? "Kept on this device only" : `${storageOf()}: ${fv.me.email}`))),
       el("div", { class: "row", style: "flex-wrap:wrap" },
         el("button", { class: "btn sm", onclick: async () => download("FamVault-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
+    home() === "local" ? backupCard() : null,
     linkedSignInsCard(),
     el("div", { class: "card stack" }, el("b", {}, "Security"), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
         el("button", { class: "btn sm danger", onclick: async () => {
-          if (await confirmDialog("Remove FamVault from this device?", `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, "Remove from device")) {
+          if (await confirmDialog("Remove FamVault from this device?", home() === "local" ? "Your vault is only on this device, so this deletes it for good — passwords, passkeys and all. Move it to Google Drive or OneDrive first if you want to keep it." : `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, home() === "local" ? "Delete my vault" : "Remove from device")) {
             auth.google.signOut(); auth.microsoft.signOut(); clearPendingLink(); await fv.forgetDevice(); location.reload();
           }
         } }, "Remove from this device"))),
     el("div", { class: "card stack" }, el("b", {}, "Moving to a new phone"),
-      el("div", { class: "small muted" }, `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
+      el("div", { class: "small muted" }, home() === "local" ? "Your vault is only on this phone. First use Back up & sync above; then on the new phone open FamVault, sign in with that Google or Microsoft account and enter your Secret Key and master password." : `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
     el("div", { class: "card stack" }, el("b", {}, "Import passwords & passkeys"),
       el("div", { class: "small muted" }, "Bring everything in from Bitwarden, 1Password or Google Password Manager. Import again any time to pick up changes — nothing is duplicated."),
       el("div", {}, el("button", { class: "btn sm primary", onclick: () => importDialog() }, icon("import"), "Import…"))),
@@ -1103,6 +1129,34 @@ function settingsPage() {
     el("div", { class: "card small muted stack" }, el("b", { style: "color:var(--text)" }, "How your data is protected"),
       el("div", {}, "Everything is encrypted on your device (AES-256-GCM) before it goes to Google Drive or OneDrive. Your key comes from your master password (PBKDF2, 650,000 rounds) combined with your 128-bit Secret Key. Shared vaults have their own key, sealed to each member's RSA-3072 key; the owner signs the member list. Recovery splits a key between your helpers (Shamir's secret sharing).")));
 }
+/** Settings card for a "this device only" vault. */
+function backupCard() {
+  return el("div", { class: "card stack backup-card" }, el("b", {}, "Back up & sync"),
+    el("div", { class: "small muted" }, "Your vault is only on this device. Move it to Google Drive or OneDrive to back it up, use it on your other devices and share vaults with family. Everything you have comes along."),
+    el("div", {}, el("button", { class: "btn sm primary", onclick: () => moveToCloudDialog() }, "Back up & sync…")));
+}
+async function moveToCloudDialog() {
+  const choice = await dialog("Back up & sync", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Where should FamVault keep your encrypted vault?"),
+    el("div", { class: "small muted" }, "Same master password and Secret Key afterwards. Google or Microsoft only ever store scrambled data.")),
+    [{ label: "Cancel" }, ...CLOUD.filter((p) => auth.enabled.includes(p)).map((p) => ({ label: STORAGE_NAME[p], cls: "primary", value: p }))]);
+  if (!choice) return;
+  try { await signInTo(choice); } catch (e) { return toast(errMsg(e)); }
+  const pw = passwordField({ required: true });
+  const done = await dialog(`Move to ${STORAGE_NAME[choice]}`, el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Enter your master password to move your vault."), lab("Master password", pw.node)),
+    [{ label: "Cancel" }, { label: "Move my vault", cls: "primary", onClick: async () => {
+      try { return await fv.moveToProvider(choice, pw.input.value); } catch (e) { toast(errMsg(e)); return false; }
+    } }]);
+  if (!done) return;
+  render(); syncSoon();
+  const sk = (await fv.deviceInfo()).secretKey;
+  await dialog("Your vault is backed up", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, `FamVault now lives in ${STORAGE_NAME[choice]} (${done}) and syncs automatically. On a new device, tap “Continue with ${PROVIDERS[choice]}” and use your same Secret Key and master password.`),
+    el("div", { class: "warnbox small" }, "Download your updated Emergency Kit — it now names your account."),
+    el("button", { class: "btn", onclick: () => download("FamVault-Emergency-Kit.txt", emergencyKitText(sk)) }, "Download Emergency Kit")),
+    [{ label: "Done", cls: "primary" }]);
+}
 /** Sign in to a second provider from inside the app (test mode asks for the pretend account). */
 async function signInTo(p) {
   if (auth.mode !== "mock") return auth.of(p).signIn({});
@@ -1114,6 +1168,7 @@ async function signInTo(p) {
 }
 /** Settings card: an extra Google or Microsoft sign-in, to open vaults kept with the other provider. */
 function linkedSignInsCard() {
+  if (home() === "local") return null;
   const other = home() === "google" ? "microsoft" : "google";
   const linked = fv.links[other];
   return el("div", { class: "card stack" }, el("b", {}, "Linked sign-ins"),
