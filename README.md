@@ -9,7 +9,7 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.0)
+## Android app (test version 0.1.1)
 
 **Download:** [FamVault-android.apk](https://eric5474.github.io/famvault-app/android/FamVault-android.apk)
 (7 MB, Android 8 or newer)
@@ -27,5 +27,7 @@ To install:
 > **Test version.** Sign-in in the Android app starts working once the app is registered with Google
 > and Microsoft (in progress). It isn't on the Play Store yet, so updates come as a new download here.
 
+**Updating from 0.1.0:** just install the new file over the old one.
+
 To check the file you downloaded is the real one, its SHA-256 is:
-`6fa7411a0d5243a095bc3c1727d70790455cbca218f176232777c9f6daaa2844`
+`5959f089a69d7d0c787b45e11103a8ac5e06b9fe9e5502c40284dfe6823dca39`
