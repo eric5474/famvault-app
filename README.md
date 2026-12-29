@@ -11,7 +11,7 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app (test version 0.1.1)
 
-**Download:** [FamVault-android.apk](https://eric5474.github.io/famvault-app/android/FamVault-android.apk)
+**Download:** [FamVault-android-0.1.1.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.1.apk)
 (7 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
