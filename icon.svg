@@ -1,13 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7B5CFF"/>
-      <stop offset="1" stop-color="#C24CF0"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <!-- house = family, keyhole = vault -->
-  <path d="M256 104 108 228a20 20 0 0 0-7 15v137a28 28 0 0 0 28 28h254a28 28 0 0 0 28-28V243a20 20 0 0 0-7-15z" fill="#fff"/>
-  <circle cx="256" cy="282" r="38" fill="#6A47F2"/>
-  <path d="M240 300h32l12 70h-56z" fill="#6A47F2"/>
+  <rect width="512" height="512" rx="116" fill="#5B3FF0"/>
+  <!-- CredSafe: a shield whose keyhole is a person (the family, protected) -->
+  <g transform="translate(96 96) scale(3.2)">
+    <path fill="#FFFFFF" d="M50 6 L86 18 V46 C86 70 70 86 50 94 C30 86 14 70 14 46 V18 Z M44.3 49.2 L39 72 H61 L55.7 49.2 A10 10 0 1 0 44.3 49.2 Z"/>
+  </g>
 </svg>

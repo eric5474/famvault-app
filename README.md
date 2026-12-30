@@ -9,9 +9,9 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.7)
+## Android app (test version 0.1.8)
 
-**Download:** [CredSafe-android-0.1.7.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.7.apk)
+**Download:** [CredSafe-android-0.1.8.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.8.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -40,6 +40,6 @@ Everything is encrypted on your phone first; only you and the person you're chat
 can read it. Messages are stored in each sender's own Google Drive as encrypted files that
 only CredSafe can make sense of.
 
-To chat, both of you need CredSafe 0.1.7 or newer and each other's **latest** contact card:
+To chat, both of you need CredSafe 0.1.8 or newer and each other's **latest** contact card:
 if someone shows "Can't chat yet", tap them and send your link again (they do the same).
 Chat currently works between Google accounts.

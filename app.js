@@ -61,7 +61,7 @@ function el(tag, props, ...kids) {
   return n;
 }
 const ICONS = {
-  logo: '<path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="currentColor" opacity=".18"/><path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="16" cy="14" r="3.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 17.6v6M16 21h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  logo: '<g transform="scale(.32)"><path fill="currentColor" fill-rule="nonzero" d="M50 6 L86 18 V46 C86 70 70 86 50 94 C30 86 14 70 14 46 V18 Z M44.3 49.2 L39 72 H61 L55.7 49.2 A10 10 0 1 0 44.3 49.2 Z"/></g>',
   all: '<path d="M4 6h16M4 12h16M4 18h16"/>', star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   vault: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M15 12h2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.2c2.4.2 4.1 1.8 4.6 4.8"/>',
@@ -89,17 +89,14 @@ function icon(name) {
   s.innerHTML = ICONS[name] || ""; // static, trusted markup
   return s;
 }
-let markN = 0;
-function logoMark() {
-  const id = `fvg${++markN}`;
+
+function logoMark() { // CredSafe: a shield whose keyhole is a person (the family, protected)
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", "0 0 512 512"); s.setAttribute("aria-hidden", "true");
-  s.innerHTML = `<defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7B5CFF"/><stop offset="1" stop-color="#C24CF0"/></linearGradient></defs>` +
-    `<rect width="512" height="512" rx="116" fill="url(#${id})"/><path d="M256 104 108 228a20 20 0 0 0-7 15v137a28 28 0 0 0 28 28h254a28 28 0 0 0 28-28V243a20 20 0 0 0-7-15z" fill="#fff"/>` +
-    `<circle cx="256" cy="282" r="38" fill="#6A47F2"/><path d="M240 300h32l12 70h-56z" fill="#6A47F2"/>`; // static, trusted markup
+  s.innerHTML = `<rect width="512" height="512" rx="116" fill="#5B3FF0"/><g transform="translate(96 96) scale(3.2)"><path fill="#fff" d="M50 6 L86 18 V46 C86 70 70 86 50 94 C30 86 14 70 14 46 V18 Z M44.3 49.2 L39 72 H61 L55.7 49.2 A10 10 0 1 0 44.3 49.2 Z"/></g>`; // static, trusted markup
   return el("span", { class: "mark" }, s);
 }
-const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Fam", el("b", {}, "Vault")));
+const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Cred", el("b", {}, "Safe")));
 /** The providers' own marks, as their sign-in button guidelines ask. */
 function providerMark(p) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1080,7 +1077,7 @@ async function importDialog(sourceKey = null) {
         ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a CredSafe phone app. On iPhone that app isn't built yet, so use an export file below."
         : /Android/.test(navigator.userAgent)
           ? el("span", {}, "You're using CredSafe in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the CredSafe Android app: ",
-              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-017", target: "_blank", rel: "noopener" }, "download page"), ".")
+              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-018", target: "_blank", rel: "noopener" }, "download page"), ".")
           : "Importing straight from another password app (no file) works in the CredSafe Android app. On a computer, use an export file below.") : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),
