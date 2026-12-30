@@ -13,18 +13,20 @@ export const VAULT_MIME = "application/vnd.famvault+json";
 
 export class GoogleDrive {
   /** @param {{base?: string, getToken: () => Promise<string>}} opts */
-  constructor({ base = "https://www.googleapis.com", getToken }) {
+  constructor({ base = "https://www.googleapis.com", getToken, apiKey = "" }) {
     this.base = base.replace(/\/$/, "");
     this.getToken = getToken;
+    this.apiKey = apiKey; // only for reading files shared "anyone with the link" (encrypted chat files)
   }
 
-  async #req(method, path, { query, json, body, headers = {}, raw = false } = {}) {
+  async #req(method, path, { query, json, body, headers = {}, raw = false, bytes = false, anon = false } = {}) {
     const url = new URL(this.base + path);
     for (const [k, v] of Object.entries(query || {})) url.searchParams.set(k, v);
-    const token = await this.getToken();
+    if (anon) url.searchParams.set("key", this.apiKey);
+    const auth = anon ? {} : { Authorization: `Bearer ${await this.getToken()}` };
     const res = await fetch(url, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
+      headers: { ...auth, ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
       body: json ? JSON.stringify(json) : body,
     });
     if (!res.ok) {
@@ -32,6 +34,7 @@ export class GoogleDrive {
       try { const e = await res.json(); msg = e.error?.message || msg; } catch { /* */ }
       throw new DriveError(res.status, msg);
     }
+    if (bytes) return new Uint8Array(await res.arrayBuffer());
     if (raw) return res.text();
     if (res.status === 204) return null;
     const t = await res.text();
@@ -55,8 +58,11 @@ export class GoogleDrive {
     const boundary = "famvault" + Math.random().toString(36).slice(2);
     const meta = { name, mimeType, ...(appData ? { parents: ["appDataFolder"] } : {}), ...(appProperties ? { appProperties } : {}),
       ...(writersCanShare !== undefined ? { writersCanShare } : {}) };
-    const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
-      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n${content}\r\n--${boundary}--`;
+    const head = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
+    const tail = `\r\n--${boundary}--`;
+    // binary content (encrypted photos/videos) goes up as bytes, not text
+    const body = content instanceof Uint8Array ? new Blob([head, content, tail]) : head + content + tail;
     const r = await this.#req("POST", "/upload/drive/v3/files", {
       query: { uploadType: "multipart", fields: "id,version" }, body, headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     });
@@ -102,6 +108,21 @@ export class GoogleDrive {
     const p = (await this.permissions(id)).find((x) => x.emailAddress === email.toLowerCase() && x.role !== "owner");
     if (p) await this.#req("DELETE", `/drive/v3/files/${encodeURIComponent(id)}/permissions/${encodeURIComponent(p.id)}`);
   }
+
+  /** Let anyone holding the file id read it (used only for files that are encrypted end to end). */
+  async makePublic(id) {
+    await this.#req("POST", `/drive/v3/files/${encodeURIComponent(id)}/permissions`, {
+      query: { fields: "id" }, json: { type: "anyone", role: "reader", allowFileDiscovery: false },
+    });
+  }
+  /** Version of a link-shared file, read with the app's API key (no sign-in needed). */
+  async publicVersion(id) {
+    const r = await this.#req("GET", `/drive/v3/files/${encodeURIComponent(id)}`, { query: { fields: "version,trashed" }, anon: true });
+    if (r.trashed) throw new DriveError(404, "File is in the trash");
+    return String(r.version);
+  }
+  async readPublic(id) { return this.#req("GET", `/drive/v3/files/${encodeURIComponent(id)}`, { query: { alt: "media" }, anon: true, raw: true }); }
+  async readPublicBytes(id) { return this.#req("GET", `/drive/v3/files/${encodeURIComponent(id)}`, { query: { alt: "media" }, anon: true, bytes: true }); }
 
   async remove(id) { await this.#req("DELETE", `/drive/v3/files/${encodeURIComponent(id)}`); }
 

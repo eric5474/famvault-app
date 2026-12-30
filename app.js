@@ -17,7 +17,7 @@ const store = new IdbStore();
 const fv = new FamVault({
   drives: {
     local: new LocalDrive({ store }),
-    google: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.google.getToken() }),
+    google: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.google.getToken(), apiKey: config.googleApiKey || (config.mode === "mock" ? "mock-key" : "") }),
     microsoft: new OneDrive({ base: config.graphBase || "https://graph.microsoft.com", getToken: (o) => auth.microsoft.getToken(o) }),
   },
   store,
@@ -76,6 +76,9 @@ const ICONS = {
   note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>', card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>', dots: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
   cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18z"/>', qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>', send: '<path d="M4 12 20 4l-6 16-3-7z"/><path d="m11 13 9-9"/>',
+  clip: '<path d="m20 11-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 16.7a1.7 1.7 0 0 1-2.4-2.4L15 6.6"/>',
+  play: '<path d="M8 5v14l11-7z" fill="currentColor"/>', save: '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', join: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
 };
 function icon(name) {
@@ -263,6 +266,7 @@ async function boot() {
     if (ov) { ov.querySelector("header .icon-btn")?.click(); return true; }
     if (!fv.unlocked) return false;
     if (state.editing || state.showDetail) { state.editing = null; state.showDetail = false; render(); return true; }
+    if (state.view === "chats" && state.chatWith) { state.chatWith = null; render(); return true; }
     if (state.view !== "items") { go("items"); return true; }
     return false;
   });
@@ -441,7 +445,7 @@ async function renderRecoverStart() {
 }
 
 // ---------------- main app ----------------
-const state = { view: "items", filter: "all", q: "", selected: null, editing: null, showDetail: false, sync: { busy: false, at: 0, error: null } };
+const state = { view: "items", chatWith: null, unread: 0, filter: "all", q: "", selected: null, editing: null, showDetail: false, sync: { busy: false, at: 0, error: null } };
 const sel = (i) => i && state.selected && i.id === state.selected.id && i.vaultId === state.selected.vaultId;
 let lastActivity = Date.now();
 
@@ -450,6 +454,7 @@ async function startMain() {
   render();
   syncNow({ quiet: true, full: true });
   if (pendingLink) setTimeout(handlePendingLink, 300);
+  if (fv.chat.available) fv.chat.ensureMailbox().then(() => chatTick(true)).catch(() => {});
 }
 /** Someone opened an invite link (#join=) or a reply link (#card=): add them as a contact. */
 async function handlePendingLink() {
@@ -459,6 +464,7 @@ async function handlePendingLink() {
   try { c = await fv.addContact(link.card); }
   catch (e) { if (e.code !== "self") toast(errMsg(e)); return; }
   syncSoon();
+  if (fv.chat.available) { try { await fv.chat.ensureMailbox(); } catch { /* the link still works without chat */ } }
   if (link.kind === "join") {
     await dialog(`You and ${c.name}`, el("div", { class: "stack" },
       el("p", { style: "margin:0" }, `${c.name} is now in your family contacts. Send them your link so they add you too:`),
@@ -500,7 +506,7 @@ async function syncNow({ quiet = false, full = false } = {}) {
   } catch (e) {
     state.sync.error = e instanceof AuthNeeded ? "reconnect:" + e.provider + (e.shared ? ":shared" : "") : navigator.onLine === false ? "offline" : errMsg(e);
   } finally { state.sync.busy = false; }
-  if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing) render(); else updateSyncChip();
+  if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing && state.view !== "chats") render(); else updateSyncChip();
 }
 // Live sync: local edits go up right away; other people's edits are picked up from Drive's
 // change feed every few seconds while FamVault is open (one tiny request when nothing changed).
@@ -552,6 +558,7 @@ function render() {
   const shell = el("div", { class: "shell" + (state.showDetail ? " show-detail" : "") });
   shell.append(sidebar());
   if (state.view === "items") shell.append(listPane(), detailPane());
+  else if (state.view === "chats") shell.append(chatPage());
   else shell.append(el("div", { class: "page" }, ({ generator: generatorPage, family: familyPage, settings: settingsPage, watchtower: watchtowerPage })[state.view]()));
   shell.append(tabbar());
   const searching = document.activeElement?.type === "search";
@@ -577,6 +584,7 @@ function sidebar() {
   nav.append(
     link("All items", "all", isF("all"), () => go("items", { filter: "all", selected: null }), fv.items.length),
     link("Favorites", "star", isF("fav"), () => go("items", { filter: "fav", selected: null }), fv.items.filter((i) => i.favorite).length),
+    link("Chats", "chat", state.view === "chats", () => go("chats", { chatWith: null }), undefined, state.unread ? el("span", { class: "badge" }, state.unread) : null),
     el("h4", {}, "Categories"),
     ...CATS.map(([k, label, ic]) => link(label, ic, isF("cat:" + k), () => go("items", { filter: "cat:" + k, selected: null }), fv.items.filter((i) => (i.type || "login") === k).length)),
     el("h4", {}, "Vaults"),
@@ -596,8 +604,9 @@ function sidebar() {
       el("button", { class: "icon-btn", title: "Lock", onclick: () => lockApp() }, icon("lock"))));
 }
 function tabbar() {
-  const t = (label, ic, view) => el("a", { class: state.view === view ? "on" : "", onclick: () => go(view) }, icon(ic), label);
-  return el("nav", { class: "tabbar" }, t("Items", "all", "items"), t("Generator", "dice", "generator"), t("Watchtower", "shield", "watchtower"), t("Family", "users", "family"), t("Settings", "gear", "settings"));
+  const t = (label, ic, view, badge) => el("a", { class: state.view === view ? "on" : "", onclick: () => go(view, view === "chats" ? { chatWith: null } : {}) },
+    el("span", { class: "tab-ico" }, icon(ic), badge ? el("span", { class: "badge" }, badge) : null), label);
+  return el("nav", { class: "tabbar" }, t("Items", "all", "items"), t("Chats", "chat", "chats", state.unread), t("Watchtower", "shield", "watchtower"), t("Family", "users", "family"), t("Settings", "gear", "settings"));
 }
 
 function listPane() {
@@ -1091,6 +1100,239 @@ async function importDialog(sourceKey = null) {
 }
 
 // ---------------- settings ----------------
+
+// ---------------- family chat (end-to-end encrypted, see chat.js) ----------------
+let chatView = null;            // the open conversation: {cid, update()}
+let chatBusy = false;
+/** Check for new messages: often while a chat is open, now and then otherwise. */
+async function chatTick(force = false) {
+  if (!fv.unlocked || chatBusy || !fv.chat.available || (document.hidden && !force)) return;
+  chatBusy = true;
+  try {
+    const changed = await fv.chat.refresh();
+    const unread = await fv.chat.unreadTotal();
+    const badgeChanged = unread !== state.unread;
+    state.unread = unread;
+    if (chatView && changed.includes(chatView.cid)) await chatView.update();
+    else if (state.view === "chats" && !state.chatWith && (changed.length || badgeChanged)) render();
+    else if (badgeChanged && !document.querySelector(".overlay") && !state.editing && state.view !== "chats") render();
+  } catch { /* offline: try again next tick */ }
+  finally { chatBusy = false; }
+}
+let chatTicks = 0;
+setInterval(() => { chatTicks++; if (state.view === "chats" || chatTicks % 5 === 0) chatTick(); }, 4000);
+
+function chatPage() {
+  chatView = null;
+  const page = el("div", { class: "page chat-page" });
+  if (!fv.chat.available) {
+    page.append(el("div", { class: "page-inner stack" }, el("h2", {}, "Chats"),
+      el("div", { class: "note" }, fv.chat.whyNot(null)),
+      home() === "local" ? el("button", { class: "btn primary", onclick: () => go("settings") }, "Back up & sync") : null));
+    return page;
+  }
+  if (state.chatWith && fv.contacts.some((c) => c.accountId === state.chatWith)) page.append(conversation(state.chatWith));
+  else page.append(chatList());
+  return page;
+}
+
+function chatList() {
+  const wrap = el("div", { class: "page-inner stack" }, el("h2", {}, "Chats"),
+    el("p", { class: "muted", style: "margin:0" }, "Private messages, photos and videos with your family. Only you and the person you're chatting with can read them."));
+  const list = el("div", { class: "stack" }, el("div", { class: "muted small" }, "Loading…"));
+  wrap.append(list);
+  fv.chat.conversations().then((rows) => {
+    if (!rows.length) {
+      list.replaceChildren(el("div", { class: "note" }, "Add family members first (Family → Invite someone new). Then you can chat with them here."),
+        el("button", { class: "btn primary", onclick: () => go("family") }, icon("users"), "Go to Family"));
+      return;
+    }
+    const preview = (m) => !m ? "" : (m.mine ? "You: " : "") + (m.text || (m.att?.length ? (m.att[0].mime.startsWith("video") ? "🎬 Video" : m.att[0].mime.startsWith("image") ? "📷 Photo" : "📎 File") : ""));
+    list.replaceChildren(...rows.map((r) => el("div", { class: "card member chat-row" + (r.canChat ? "" : " off"), onclick: () => { if (r.canChat) go("chats", { chatWith: r.contact.accountId }); else chatNotReady(r.contact); } },
+      avatar(r.contact.name),
+      el("div", { class: "grow", style: "min-width:0" },
+        el("div", { class: "row", style: "gap:6px" }, el("b", { class: "grow" }, r.contact.name), r.last ? el("span", { class: "small faint" }, chatTime(r.last.at)) : null),
+        el("div", { class: "row", style: "gap:6px" }, el("div", { class: "small muted ellipsis grow" }, r.canChat ? preview(r.last) || "Say hello 👋" : "Can't chat yet: tap to see why"),
+          r.unread ? el("span", { class: "badge" }, r.unread) : null)))));
+  }).catch((e) => list.replaceChildren(el("div", { class: "error" }, errMsg(e))));
+  return wrap;
+}
+function chatNotReady(c) {
+  dialog(`Chat with ${c.name}`, el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, fv.chat.whyNot(c)),
+    el("p", { class: "small muted", style: "margin:0" }, `Send ${c.name} your link too. When they open it, they get your chat details, and their reply link gives you theirs.`),
+    linkBox(replyLink(), "Your link")), [{ label: "Close" }]);
+}
+function chatTime(ts) {
+  const d = new Date(ts), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+
+function conversation(cid) {
+  const c = fv.contacts.find((x) => x.accountId === cid);
+  const msgsEl = el("div", { class: "chat-msgs" });
+  const status = el("div", { class: "small muted chat-status hidden" });
+  let files = [];
+  const chips = el("div", { class: "chat-chips" });
+  const ta = el("textarea", { rows: 1, placeholder: `Message ${c.name}`, "aria-label": "Message" });
+  const picker = el("input", { type: "file", accept: "image/*,video/*", multiple: true, class: "hidden" });
+  const showChips = () => chips.replaceChildren(...files.map((f, i) => el("span", { class: "pill chat-chip" },
+    f.type.startsWith("video") ? "🎬 " : f.type.startsWith("image") ? "📷 " : "📎 ", f.name.length > 22 ? f.name.slice(0, 20) + "…" : f.name, ` · ${fmtSize(f.size)}`,
+    el("button", { class: "icon-btn", title: "Remove", onclick: () => { files.splice(i, 1); showChips(); } }, icon("x")))));
+  picker.addEventListener("change", () => {
+    for (const f of picker.files) {
+      if (f.size > 100 * 1048576) { toast(`${f.name} is over 100 MB`); continue; }
+      files.push(f);
+    }
+    picker.value = ""; showChips();
+  });
+  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; });
+  const sendBtn = el("button", { class: "btn primary chat-send", title: "Send", "aria-label": "Send" }, icon("send"));
+  const send = async () => {
+    const text = ta.value;
+    if (!text.trim() && !files.length) return;
+    const sending = files; files = []; ta.value = ""; ta.style.height = "auto"; showChips();
+    sendBtn.disabled = true; status.classList.remove("hidden");
+    try {
+      status.textContent = sending.length ? "Encrypting…" : "Sending…";
+      const prepared = [];
+      for (const f of sending) prepared.push({ bytes: new Uint8Array(await f.arrayBuffer()), name: f.name, mime: f.type || "application/octet-stream", ...(await mediaInfo(f)) });
+      await fv.chat.send(cid, { text, files: prepared }, (p) => {
+        status.textContent = p.step === "upload" ? `Uploading ${p.index + 1} of ${p.of}…` : "Sending…";
+      });
+      status.classList.add("hidden");
+    } catch (e) {
+      status.textContent = navigator.onLine === false || e instanceof TypeError ? "Offline: will send when you're back online" : errMsg(e);
+      if (e.code === "too_big" || e.code === "cant_chat") { ta.value = text; files = sending; showChips(); }
+    } finally { sendBtn.disabled = false; await update(); ta.focus(); }
+  };
+  sendBtn.addEventListener("click", send);
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); send(); } });
+
+  let lastSig = null;
+  async function update() {
+    const msgs = await fv.chat.messages(cid);
+    const sig = msgs.map((m) => `${m.id}${m.sending ? "s" : ""}${m.read ? "r" : ""}`).join();
+    if (sig === lastSig) return;
+    lastSig = sig;
+    const atBottom = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 80;
+    const out = []; let day = null;
+    const lastMine = [...msgs].reverse().find((m) => m.mine);
+    for (const m of msgs) {
+      const d = new Date(m.at).toDateString();
+      if (d !== day) { day = d; out.push(el("div", { class: "chat-day" }, new Date(m.at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }))); }
+      out.push(bubble(cid, m, m === lastMine));
+    }
+    if (!msgs.length) out.push(el("div", { class: "empty" }, icon("chat"), el("p", {}, `Messages, photos and videos you send ${c.name} are encrypted on this phone. Only ${c.name} can read them.`)));
+    msgsEl.replaceChildren(...out);
+    if (atBottom || !update.done) msgsEl.scrollTop = msgsEl.scrollHeight;
+    update.done = true;
+    fv.chat.markRead(cid).then(() => fv.chat.unreadTotal()).then((n) => { if (n !== state.unread) { state.unread = n; document.querySelectorAll(".tabbar, .sidebar").length && updateBadges(); } }).catch(() => {});
+  }
+  chatView = { cid, update };
+  update();
+  setTimeout(() => chatTick(true), 50);
+
+  return el("div", { class: "chat" },
+    el("div", { class: "chat-head" },
+      el("button", { class: "icon-btn", title: "Back", onclick: () => go("chats", { chatWith: null }) }, icon("back")),
+      avatar(c.name), el("div", { class: "grow" }, el("b", {}, c.name), el("div", { class: "small muted" }, "🔒 End-to-end encrypted"))),
+    msgsEl,
+    el("div", { class: "chat-compose" }, chips, status,
+      el("div", { class: "row", style: "align-items:flex-end;gap:6px" },
+        el("button", { class: "icon-btn chat-attach", title: "Add photos or videos", "aria-label": "Add photos or videos", onclick: () => picker.click() }, icon("clip")),
+        ta, sendBtn, picker)));
+}
+function updateBadges() { // refresh the unread badges without re-rendering the open chat
+  const side = document.querySelector(".sidebar"), tabs = document.querySelector(".tabbar");
+  if (side) side.replaceWith(sidebar());
+  if (tabs) tabs.replaceWith(tabbar());
+}
+
+function bubble(cid, m, isLastMine) {
+  const kids = [];
+  if (m.att?.length) kids.push(el("div", { class: "chat-att" + (m.att.length > 1 ? " multi" : "") }, ...m.att.map((a) => attNode(a))));
+  if (m.text) kids.push(el("div", { class: "chat-text" }, m.text));
+  const meta = el("div", { class: "chat-meta" }, chatTime(m.at),
+    m.mine && isLastMine ? ` · ${m.sending ? "Sending…" : m.read ? "Read" : "Sent"}` : "");
+  const b = el("div", { class: "chat-bubble" + (m.mine ? " mine" : "") + (m.sending ? " sending" : "") }, ...kids, meta);
+  if (m.mine && !m.sending) {
+    b.append(el("button", { class: "icon-btn chat-more", title: "Delete for everyone", "aria-label": "Delete for everyone", onclick: async (e) => {
+      e.stopPropagation();
+      if (!(await confirmDialog("Delete for everyone?", "This message, and any photo or video in it, is deleted for both of you.", "Delete"))) return;
+      try { await fv.chat.deleteMessage(cid, m.id); await chatView?.update(); } catch (er) { toast(errMsg(er)); }
+    } }, icon("trash")));
+  }
+  return el("div", { class: "chat-line" + (m.mine ? " mine" : "") }, b);
+}
+
+const mediaCache = new Map(); // attachment id -> object URL (this session only)
+async function attUrl(a) {
+  if (mediaCache.has(a.id)) return mediaCache.get(a.id);
+  const bytes = await fv.chat.openAttachment(a);
+  const url = URL.createObjectURL(new Blob([bytes], { type: a.mime }));
+  mediaCache.set(a.id, url);
+  if (mediaCache.size > 40) { const [k, u] = mediaCache.entries().next().value; URL.revokeObjectURL(u); mediaCache.delete(k); }
+  return url;
+}
+function attNode(a) {
+  const isImg = a.mime.startsWith("image/"), isVid = a.mime.startsWith("video/");
+  const ratio = a.w && a.h ? `aspect-ratio:${a.w}/${a.h}` : "aspect-ratio:4/3";
+  if (isImg || isVid) {
+    const box = el("button", { class: "chat-media", style: ratio, title: a.name, onclick: () => openMedia(a) });
+    if (a.thumb) box.append(el("img", { src: a.thumb, alt: a.name }));
+    if (isVid) box.append(el("span", { class: "chat-play" }, icon("play")), a.dur ? el("span", { class: "chat-dur" }, fmtDur(a.dur)) : null);
+    // small photos: show the real image right away
+    if (isImg && a.size < 3 * 1048576) attUrl(a).then((u) => { const img = box.querySelector("img") || box.appendChild(el("img", { alt: a.name })); img.src = u; }).catch(() => {});
+    return box;
+  }
+  return el("button", { class: "chat-file", onclick: () => saveAtt(a) }, icon("note"), el("span", { class: "grow ellipsis" }, a.name), el("span", { class: "small faint" }, fmtSize(a.size)));
+}
+async function saveAtt(a) {
+  try { const u = await attUrl(a); const link = el("a", { href: u, download: a.name }); document.body.append(link); link.click(); link.remove(); }
+  catch (e) { toast(errMsg(e)); }
+}
+async function openMedia(a) {
+  const holder = el("div", { class: "media-view" }, el("div", { class: "muted" }, a.mime.startsWith("video") ? "Decrypting video…" : "Decrypting photo…"));
+  const p = dialog(a.name, holder, [...(native.available ? [] : [{ label: "Save", onClick: () => { saveAtt(a); return false; } }]), { label: "Close", cls: "primary" }]);
+  try {
+    const u = await attUrl(a);
+    holder.replaceChildren(a.mime.startsWith("video") ? el("video", { src: u, controls: true, autoplay: true, playsinline: true }) : el("img", { src: u, alt: a.name }));
+  } catch (e) { holder.replaceChildren(el("div", { class: "error" }, errMsg(e))); }
+  return p;
+}
+/** A small preview (encrypted inside the message) plus size/length of a photo or video. */
+async function mediaInfo(file) {
+  const t = file.type || "";
+  const shrink = (src, w, h) => {
+    const k = Math.min(1, 360 / Math.max(w, h));
+    const cv = el("canvas", { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) });
+    cv.getContext("2d").drawImage(src, 0, 0, cv.width, cv.height);
+    return cv.toDataURL("image/jpeg", 0.6);
+  };
+  try {
+    if (t.startsWith("image/")) {
+      const bmp = await createImageBitmap(file);
+      const out = { w: bmp.width, h: bmp.height, thumb: shrink(bmp, bmp.width, bmp.height) };
+      bmp.close?.(); return out;
+    }
+    if (t.startsWith("video/")) {
+      const url = URL.createObjectURL(file);
+      try {
+        const v = el("video", { src: url, muted: true, playsinline: true, preload: "metadata" });
+        await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = bad; setTimeout(bad, 8000); });
+        v.currentTime = Math.min(0.5, (v.duration || 1) / 2);
+        await new Promise((ok) => { v.onseeked = ok; setTimeout(ok, 3000); });
+        return { w: v.videoWidth, h: v.videoHeight, dur: Math.round(v.duration || 0), thumb: v.videoWidth ? shrink(v, v.videoWidth, v.videoHeight) : undefined };
+      } finally { URL.revokeObjectURL(url); }
+    }
+  } catch { /* no preview */ }
+  return {};
+}
+
 function settingsPage() {
   const autolock = el("select", { onchange: (e) => { prefs.autolockMin = +e.target.value; savePrefs(); toast("Saved"); } }, [1, 5, 10, 30, 60, 240].map((n) => el("option", { value: n }, n < 60 ? `${n} minute${n > 1 ? "s" : ""}` : `${n / 60} hour${n > 60 ? "s" : ""}`)));
   autolock.value = prefs.autolockMin;

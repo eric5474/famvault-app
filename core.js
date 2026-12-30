@@ -12,6 +12,7 @@
 import * as C from "./crypto.js";
 import { parseCsv } from "./csv.js";
 import { hostOf } from "./importers.js";
+import { Chat } from "./chat.js";
 
 export const ACCOUNT_FILE = "famvault-account.json";
 export const PERSONAL_FILE = "famvault-personal.json";
@@ -94,6 +95,10 @@ export class FamVault {
     this.lastConflicts = 0;
   }
   get unlocked() { return !!this.keys; }
+  /** Family chat (see chat.js). */
+  get chat() {
+    return (this._chat ||= new Chat(this, { saveData: () => this.#saveData(), driveFor: (p) => this.#driveFor(p), syncAccount: () => this.syncAccount() }));
+  }
 
   // ---------- local storage ----------
   async #device() { return (await this.store.get("device")) || {}; }
@@ -286,6 +291,10 @@ export class FamVault {
       sharedVaults: FamVault.#mergeMaps(rd.sharedVaults, ld.sharedVaults),
       links: FamVault.#mergeMaps(rd.links, ld.links),
     };
+    if (rd.chat || ld.chat) {
+      const ms = [rd.chat?.mailbox, ld.chat?.mailbox].filter(Boolean).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      md.chat = { mailbox: ms[0] || null, outboxes: FamVault.#mergeMaps(rd.chat?.outboxes, ld.chat?.outboxes) };
+    }
     if (C.canonical(md) !== C.canonical(rd)) out.data = await C.encryptJSON(this.adk, md, aad);
     return { file: out, data: md };
   }
@@ -336,7 +345,7 @@ export class FamVault {
   // ---------- contacts ----------
   myCard() {
     const m = this.me;
-    return encodeCode("FVC1", { a: m.accountId, n: m.name, e: m.email, p: this.provider || "google", l: this.links, k: m.publicKey, s: m.signPublicKey });
+    return encodeCode("FVC1", { a: m.accountId, n: m.name, e: m.email, p: this.provider || "google", l: this.links, k: m.publicKey, s: m.signPublicKey, ...(this.data?.chat?.mailbox ? { m: this.data.chat.mailbox.fileId } : {}) });
   }
   async parseCard(card) {
     const c = decodeCode("FVC1", card, "FamVault contact card");
@@ -344,7 +353,7 @@ export class FamVault {
     const provider = PROVIDERS[c.p] ? c.p : "google";
     const emails = {};
     for (const [p, e] of Object.entries(c.l || { [provider]: c.e })) if (PROVIDERS[p] && e) emails[p] = String(e).toLowerCase();
-    return { accountId: c.a, name: c.n || c.e, email: String(c.e).toLowerCase(), provider, emails, publicKey: c.k, signPublicKey: c.s, fingerprint: await C.accountFingerprint(c.k, c.s) };
+    return { accountId: c.a, name: c.n || c.e, email: String(c.e).toLowerCase(), provider, emails, publicKey: c.k, signPublicKey: c.s, ...(c.m ? { mailbox: String(c.m) } : {}), fingerprint: await C.accountFingerprint(c.k, c.s) };
   }
   /** The email a contact uses with `provider` (to share a file stored there), or null. */
   static emailFor(c, provider) { return c.emails?.[provider] || ((c.provider || "google") === provider ? c.email : null); }
@@ -355,7 +364,7 @@ export class FamVault {
     if (old && !old.removed && (old.publicKey !== c.publicKey || old.signPublicKey !== c.signPublicKey)) {
       throw new FamVaultError("key_changed", `${c.name}'s keys are different from the ones you saved. Check with them in person before replacing.`);
     }
-    this.data.contacts[c.accountId] = { ...c, verified: old?.verified || false, addedAt: old?.addedAt || nowMs(), updatedAt: nowMs() };
+    this.data.contacts[c.accountId] = { ...c, ...(c.mailbox || old?.mailbox ? { mailbox: c.mailbox || old.mailbox } : {}), verified: old?.verified || false, addedAt: old?.addedAt || nowMs(), updatedAt: nowMs() };
     await this.#saveData();
     await this.#rebuildViews();
     return this.data.contacts[c.accountId];

@@ -9,10 +9,10 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.3)
+## Android app (test version 0.1.4)
 
-**Download:** [FamVault-android-0.1.3.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.3.apk)
-(7 MB, Android 8 or newer)
+**Download:** [FamVault-android-0.1.4.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.4.apk)
+(5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
 1Password, Google Password Manager, Bitwarden or Dashlane into FamVault without an export file.
@@ -32,3 +32,14 @@ To install:
 
 To check the file you downloaded is the real one, its SHA-256 is:
 `9de55177e708fa34e273ad3476e9795450b0e6bc42a2f63a4b94e626742f7010`
+
+## Family chat
+
+Open **Chats** to send messages, photos and videos (up to 100 MB each) to a family member.
+Everything is encrypted on your phone first; only you and the person you're chatting with
+can read it. Messages are stored in each sender's own Google Drive as encrypted files that
+only FamVault can make sense of.
+
+To chat, both of you need FamVault 0.1.4 or newer and each other's **latest** contact card:
+if someone shows "Can't chat yet", tap them and send your link again (they do the same).
+Chat currently works between Google accounts.
