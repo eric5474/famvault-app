@@ -16,7 +16,7 @@ export class LocalDrive {
     return f;
   }
 
-  /** A stable made-up address for this device's account (FamVault's key derivation needs one). */
+  /** A stable made-up address for this device's account (CredSafe's key derivation needs one). */
   async whoami() {
     let me = await this.store.get("ld:identity");
     if (!me) { me = { email: `${newId()}@this-device.famvault`, name: "" }; await this.store.set("ld:identity", me); }
@@ -54,7 +54,7 @@ export class LocalDrive {
     return { version: String(f.version) };
   }
 
-  async share() { throw new DriveError(400, "Vaults kept on this device only can't be shared. Move FamVault to Google Drive or OneDrive first (Settings → Back up & sync)."); }
+  async share() { throw new DriveError(400, "Vaults kept on this device only can't be shared. Move CredSafe to Google Drive or OneDrive first (Settings → Back up & sync)."); }
   async permissions() { return [{ id: "owner", emailAddress: "", role: "owner" }]; }
   async unshare() { /* nothing is shared */ }
   async remove(id) { await this.store.del(`ld:file:${id}`); }

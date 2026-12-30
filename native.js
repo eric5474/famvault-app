@@ -29,7 +29,7 @@ export const native = {
   onBack(fn) { backHandler = fn; },
   /** Call a bridge method whose first argument is a callback id; resolves with its JSON answer. */
   call(method, ...args) {
-    if (!bridge) return Promise.reject(new Error("Only available in the FamVault Android app"));
+    if (!bridge) return Promise.reject(new Error("Only available in the CredSafe Android app"));
     const id = `c${++seq}`;
     return new Promise((resolve) => { pending.set(id, resolve); bridge[method](id, ...args); });
   },

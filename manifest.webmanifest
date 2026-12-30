@@ -1,6 +1,6 @@
 {
-  "name": "FamVault",
-  "short_name": "FamVault",
+  "name": "CredSafe",
+  "short_name": "CredSafe",
   "description": "Our family's password manager",
   "start_url": "./",
   "scope": "./",

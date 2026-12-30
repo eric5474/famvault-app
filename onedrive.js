@@ -3,7 +3,7 @@
 //
 // Permissions asked for at sign-in:
 //   User.Read                 – your name and email
-//   Files.ReadWrite.AppFolder – a private "Apps/FamVault" folder in your OneDrive (account file,
+//   Files.ReadWrite.AppFolder – a private "Apps/CredSafe" folder in your OneDrive (account file,
 //                               personal vault, and the shared vaults you own)
 //   offline_access            – stay signed in while FamVault is open
 // Asked only when you open a vault someone else shares from their OneDrive:

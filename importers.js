@@ -60,7 +60,7 @@ export async function readImport({ name, bytes }) {
     if (data && data.encrypted === true) throw new Error("This Bitwarden export is encrypted. Export again and choose the plain “.json” format (then delete it after importing).");
     if (data && Array.isArray(data.items) && ("encrypted" in data || data.items.some((i) => "type" in i && ("login" in i || "card" in i || "secureNote" in i)))) return fromBitwarden(data);
     if (data && Array.isArray(data.accounts) && data.version) return fromCxf(data);
-    throw new Error("FamVault doesn't recognise this .json file. Use a Bitwarden .json export or a Credential Exchange file.");
+    throw new Error("CredSafe doesn't recognise this .json file. Use a Bitwarden .json export or a Credential Exchange file.");
   }
   return fromCsv(text);
 }
@@ -160,7 +160,7 @@ function from1pux(data) {
       items.push(blank({ ...base, type: "note", url: urls[0] || "" }));
     }
   }
-  if (passkeysLeft) warnings.push(`${passkeysLeft} passkey${passkeysLeft > 1 ? "s" : ""} stayed in 1Password: its .1pux export leaves passkeys out. The logins came across; the passkeys can move with Credential Exchange in FamVault's phone app.`);
+  if (passkeysLeft) warnings.push(`${passkeysLeft} passkey${passkeysLeft > 1 ? "s" : ""} stayed in 1Password: its .1pux export leaves passkeys out. The logins came across; the passkeys can move with Credential Exchange in CredSafe's phone app.`);
   return { source: "1password", items, skipped, warnings };
 }
 
@@ -230,7 +230,7 @@ function fromCsv(text) {
   const ix = { title: col("title", "name"), url: col("url", "website", "login_uri", "urls", "web site"), user: col("username", "login_username", "user", "login", "email"),
     pw: col("password", "login_password"), notes: col("notes", "note", "notesplain", "extra"), totp: col("otpauth", "totp", "login_totp", "one-time password"),
     fav: col("favorite", "favourite"), type: col("type"), archived: col("archived") };
-  if (ix.pw < 0 && ix.user < 0) throw new Error("FamVault couldn't find username or password columns in this CSV");
+  if (ix.pw < 0 && ix.user < 0) throw new Error("CredSafe couldn't find username or password columns in this CSV");
   const items = [];
   let skipped = 0;
   for (const r of rows.slice(1)) {
@@ -338,7 +338,7 @@ async function unzip(bytes) {
       const start = f.lho + 30 + dv.getUint16(f.lho + 26, true) + dv.getUint16(f.lho + 28, true);
       const data = bytes.slice(start, start + f.csize);
       if (f.method === 0) return data;
-      if (f.method !== 8) throw new Error("This export uses a zip compression FamVault can't read");
+      if (f.method !== 8) throw new Error("This export uses a zip compression CredSafe can't read");
       const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
       return new Uint8Array(await new Response(stream).arrayBuffer());
     },

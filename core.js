@@ -44,7 +44,7 @@ function membershipPayload(f) {
 }
 export function validateVaultFile(f) {
   if (!f || f.format !== VAULT_FORMAT || !f.vaultId || !f.owner || !Array.isArray(f.members) || typeof f.items !== "object")
-    throw new FamVaultError("bad_file", "This doesn't look like a FamVault vault file");
+    throw new FamVaultError("bad_file", "This doesn't look like a CredSafe vault file");
   return f;
 }
 const pubRecord = (a) => ({ accountId: a.accountId, name: a.name, email: a.email, publicKey: a.publicKey, signPublicKey: a.signPublicKey });
@@ -145,7 +145,7 @@ export class FamVault {
   // ---------- account creation ----------
   async createAccount({ name, password }) {
     if (!this.who) await this.connect();
-    if (await this.drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `This ${PROVIDERS[this.provider]} account already has a FamVault account. Sign in instead.`);
+    if (await this.drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `This ${PROVIDERS[this.provider]} account already has a CredSafe account. Sign in instead.`);
     const email = this.who.email, provider = this.provider;
     const accountId = C.newId();
     const secretKey = C.generateSecretKey();
@@ -206,7 +206,7 @@ export class FamVault {
     if (acc && !this.provider) this.provider = acc.file.provider || "google";
     if (!acc) {
       const remote = await this.findRemoteAccount();
-      if (!remote) throw new FamVaultError("no_account", `No FamVault account found in this ${STORAGE_NAME[this.provider || "google"]}`);
+      if (!remote) throw new FamVaultError("no_account", `No CredSafe account found in this ${STORAGE_NAME[this.provider || "google"]}`);
       acc = { ...remote, dirty: false };
     }
     const dev = await this.#device();
@@ -337,7 +337,7 @@ export class FamVault {
     return who.email;
   }
   async unlinkProvider(provider) {
-    if (provider === this.provider) throw new FamVaultError("home", "That's the account FamVault lives in");
+    if (provider === this.provider) throw new FamVaultError("home", "That's the account CredSafe lives in");
     if (this.vaults.some((v) => v.provider === provider && v.type === "shared")) throw new FamVaultError("in_use", `Leave the vaults stored in ${STORAGE_NAME[provider]} first`);
     this.data.links[provider] = { removed: true, updatedAt: nowMs() };
     await this.#saveData();
@@ -349,7 +349,7 @@ export class FamVault {
     return encodeCode("FVC1", { a: m.accountId, n: m.name, e: m.email, p: this.provider || "google", l: this.links, k: m.publicKey, s: m.signPublicKey, ...(this.data?.chat?.mailbox ? { m: this.data.chat.mailbox.fileId } : {}) });
   }
   async parseCard(card) {
-    const c = decodeCode("FVC1", card, "FamVault contact card");
+    const c = decodeCode("FVC1", card, "CredSafe contact card");
     if (!c.a || !c.e || !c.k || !c.s) throw new FamVaultError("bad_code", "Contact card is incomplete");
     const provider = PROVIDERS[c.p] ? c.p : "google";
     const emails = {};
@@ -674,19 +674,19 @@ export class FamVault {
   /** A contact as a member of a vault stored with `provider` (uses their email there). */
   #memberFor(c, provider) {
     const email = FamVault.emailFor(c, provider);
-    if (!email) throw new FamVaultError("needs_link", `${c.name} ${c.provider === "local" ? "keeps FamVault on their device only" : "signs in with " + PROVIDERS[c.provider || "google"]}. To join a vault stored in ${STORAGE_NAME[provider]}, they add a ${PROVIDERS[provider]} sign-in (Settings → Linked sign-ins) and send you their card again.`, { contact: c.accountId, provider });
+    if (!email) throw new FamVaultError("needs_link", `${c.name} ${c.provider === "local" ? "keeps CredSafe on their device only" : "signs in with " + PROVIDERS[c.provider || "google"]}. To join a vault stored in ${STORAGE_NAME[provider]}, they add a ${PROVIDERS[provider]} sign-in (Settings → Linked sign-ins) and send you their card again.`, { contact: c.accountId, provider });
     return { ...c, email };
   }
 
   async createSharedVault(name, memberIds = []) {
     const provider = this.provider || "google";
-    if (provider === "local") throw new FamVaultError("needs_cloud", "Shared vaults live in Google Drive or OneDrive. Move your FamVault there first: Settings → Back up & sync.");
+    if (provider === "local") throw new FamVaultError("needs_cloud", "Shared vaults live in Google Drive or OneDrive. Move your CredSafe there first: Settings → Back up & sync.");
     const members = [this.me, ...memberIds.map((id) => this.#memberFor(this.#contact(id), provider))];
     const vaultId = C.newId();
     const vkRaw = C.randomBytes(32);
     const file = await this.#newVaultFile({ vaultId, type: "shared", name, owner: this.me, members, vkRaw, signKey: this.keys.signKey });
     const created = await this.drive.create({
-      name: `FamVault shared vault ${vaultId.slice(0, 6)}.famvault`, mimeType: VAULT_MIME, content: JSON.stringify(file),
+      name: `CredSafe shared vault ${vaultId.slice(0, 6)}.famvault`, mimeType: VAULT_MIME, content: JSON.stringify(file),
       writersCanShare: false, appProperties: { famvault: "vault", vaultId },
     });
     for (const m of members.slice(1)) await this.drive.share(created.id, m.email);
@@ -873,7 +873,7 @@ export class FamVault {
   /** Forgot password (signed in to Google on this device): make one request code per helper. */
   async startRecovery() {
     const remote = await this.findRemoteAccount();
-    if (!remote) throw new FamVaultError("no_account", `No FamVault account found in this ${STORAGE_NAME[this.provider || "google"]}`);
+    if (!remote) throw new FamVaultError("no_account", `No CredSafe account found in this ${STORAGE_NAME[this.provider || "google"]}`);
     const rec = remote.file.recovery;
     if (!rec) throw new FamVaultError("no_recovery", "Family recovery wasn't set up for this account");
     const eph = await C.newEphemeral();
@@ -950,11 +950,11 @@ export class FamVault {
    * and Secret Key; the master password is needed because the key lock is tied to the account's email.
    */
   async moveToProvider(provider, password) {
-    if (this.provider !== "local") throw new FamVaultError("not_local", "This FamVault is already stored in " + STORAGE_NAME[this.provider]);
+    if (this.provider !== "local") throw new FamVaultError("not_local", "This CredSafe is already stored in " + STORAGE_NAME[this.provider]);
     if (!CLOUD.includes(provider)) throw new FamVaultError("bad_provider", "Choose Google Drive or OneDrive");
     const drive = this.#driveFor(provider);
     const who = await drive.whoami();
-    if (await drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `${who.email} already has a FamVault account in ${STORAGE_NAME[provider]}. Use another ${PROVIDERS[provider]} account.`);
+    if (await drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `${who.email} already has a CredSafe account in ${STORAGE_NAME[provider]}. Use another ${PROVIDERS[provider]} account.`);
     const f = this._acc.file;
     const sk = (await this.#device()).secretKey;
     const old = await C.deriveAccountKeys({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });

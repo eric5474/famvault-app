@@ -271,8 +271,8 @@ async function boot() {
     if (state.view !== "items") { go("items"); return true; }
     return false;
   });
-  if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open FamVault over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
-  if (!auth.enabled.length) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of FamVault isn't configured yet: add a Google and/or Microsoft client ID to config.js (see README)."));
+  if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open CredSafe over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
+  if (!auth.enabled.length) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of CredSafe isn't configured yet: add a Google and/or Microsoft client ID to config.js (see README)."));
   const dev = await fv.deviceInfo();
   if (dev.secretKey && await fv.localAccount()) return renderUnlock(); // works offline; storage connects after unlock
   const p = await fv.localProvider();
@@ -311,7 +311,7 @@ function renderWelcome() {
     el("div", { class: "or-line" }, el("span", {}, "or")),
     el("button", { type: "button", class: "btn block provider local", onclick: () => go("local") }, providerMark("local"),
       el("span", { class: "grow" }, el("span", { class: "pt" }, "Start without an account"), el("span", { class: "ps" }, "Kept on this device only · connect Google or Microsoft later to back up and sync"))),
-    el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. FamVault only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
+    el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. CredSafe only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
 }
 
 async function afterConnect(provider) {
@@ -320,7 +320,7 @@ async function afterConnect(provider) {
   catch (e) {
     if (e.code === "other_account") return authShell(el("div", { class: "error", style: "margin-top:16px" }, e.message),
       el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: () => { auth.of(provider).signOut(); renderWelcome(); } }, "Use the other account"),
-      el("div", { class: "spacer" }), el("button", { class: "btn danger block", onclick: async () => { if (await confirmDialog("Forget this device?", "Removes FamVault data from this browser. Your vaults stay safe in your cloud storage.", "Forget")) { await fv.forgetDevice(); location.reload(); } } }, "Forget this device"));
+      el("div", { class: "spacer" }), el("button", { class: "btn danger block", onclick: async () => { if (await confirmDialog("Forget this device?", "Removes CredSafe data from this browser. Your vaults stay safe in your cloud storage.", "Forget")) { await fv.forgetDevice(); location.reload(); } } }, "Forget this device"));
     if (e instanceof AuthNeeded) return renderWelcome();
     return authShell(el("div", { class: "error", style: "margin-top:16px" }, errMsg(e)), el("button", { class: "btn block", onclick: () => location.reload() }, "Try again"));
   }
@@ -341,14 +341,14 @@ function renderCreate(who) {
     err, el("button", { type: "submit", class: "btn primary block" }, "Create my vault"));
   formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.createAccount({ name: name.value, password: p.a.input.value }); renderEmergencyKit(secretKey, startMain); });
   if (who.provider === "local") {
-    return authShell(el("h1", {}, "Create your FamVault"),
+    return authShell(el("h1", {}, "Create your CredSafe"),
       el("div", { class: "signed-in" }, providerMark("local"), el("div", { class: "grow" }, el("b", {}, "On this device only"),
         el("div", { class: "small muted" }, "No account needed. Your vault is encrypted and stays on this device."))),
-      el("div", { class: "warnbox small" }, "Until you connect Google Drive or OneDrive (Settings → Back up & sync), there's no backup: uninstalling FamVault or clearing its data deletes the vault."),
+      el("div", { class: "warnbox small" }, "Until you connect Google Drive or OneDrive (Settings → Back up & sync), there's no backup: uninstalling CredSafe or clearing its data deletes the vault."),
       el("div", { class: "spacer" }), form,
       el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", type: "button", onclick: () => { fv.provider = null; renderWelcome(); } }, "Back"));
   }
-  authShell(el("h1", {}, "Create your FamVault"), signedInAs(who),
+  authShell(el("h1", {}, "Create your CredSafe"), signedInAs(who),
     el("p", { class: "small muted" }, `Your encrypted vault will be kept in this account's ${storageOf(who.provider)}.`), form);
 }
 
@@ -357,7 +357,7 @@ function renderSignInDevice(who) {
   const pw = passwordField({ required: true }); const err = el("div", { class: "error hidden" });
   const form = el("form", { class: "stack" }, lab("Secret Key (from your Emergency Kit)", sk), lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Sign in"));
   formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value, secretKey: sk.value }); startMain(); });
-  authShell(el("h1", {}, "Welcome back"), signedInAs(who), el("p", { class: "lead" }, `Found your FamVault in this ${storageOf(who.provider)}. This device needs your Secret Key once.`), form,
+  authShell(el("h1", {}, "Welcome back"), signedInAs(who), el("p", { class: "lead" }, `Found your CredSafe in this ${storageOf(who.provider)}. This device needs your Secret Key once.`), form,
     el("div", { class: "spacer" }), el("button", { class: "btn ghost sm block", onclick: renderRecoverStart }, "Forgot your password or lost your Emergency Kit?"));
 }
 
@@ -384,7 +384,7 @@ function emergencyKitText(secretKey) {
   return `FAMVAULT EMERGENCY KIT
 =======================
 Keep this somewhere safe (printed, in a drawer or safe).
-${home() === "local" ? "Your vault is kept on one device only. The kit plus your master password open it on that device;\nonce you move FamVault to Google Drive or OneDrive they open it on any device." : `Anyone with this kit AND your master password AND your ${PROVIDERS[home()]} account can open your vault.`}
+${home() === "local" ? "Your vault is kept on one device only. The kit plus your master password open it on that device;\nonce you move CredSafe to Google Drive or OneDrive they open it on any device." : `Anyone with this kit AND your master password AND your ${PROVIDERS[home()]} account can open your vault.`}
 
 Name:            ${m.name || ""}
 ${home() === "local" ? "Stored:          on this device only" : (PROVIDERS[home()] + " account:").padEnd(17) + (m.email || "")}
@@ -396,7 +396,7 @@ Created: ${new Date().toLocaleString()}
 
 Web address:     ${appUrl()}
 
-${home() === "local" ? "Back up & sync: in FamVault, Settings → Back up & sync moves your vault to Google Drive or OneDrive." : `New phone or computer: open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, enter the Secret Key and master password.`}
+${home() === "local" ? "Back up & sync: in CredSafe, Settings → Back up & sync moves your vault to Google Drive or OneDrive." : `New phone or computer: open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, enter the Secret Key and master password.`}
 Forgot your password: tap "Forgot your password?" and ask your recovery helpers to scan your codes.
 `;
 }
@@ -407,7 +407,7 @@ function renderEmergencyKit(secretKey, next) {
   authShell(el("h1", {}, "Save your Emergency Kit"),
     el("p", { class: "lead" }, "This is your Secret Key. With your master password it opens your vault on a new device. It never leaves your devices."),
     el("div", { class: "secret-key" }, secretKey), el("div", { class: "spacer" }),
-    el("div", { class: "row" }, el("button", { class: "btn grow", onclick: () => download("FamVault-Emergency-Kit.txt", emergencyKitText(secretKey)) }, "Download kit"),
+    el("div", { class: "row" }, el("button", { class: "btn grow", onclick: () => download("CredSafe-Emergency-Kit.txt", emergencyKitText(secretKey)) }, "Download kit"),
       el("button", { class: "btn grow", onclick: () => copy(secretKey, "Secret Key copied") }, icon("copy"), "Copy")),
     el("div", { class: "spacer" }), el("div", { class: "warnbox small" }, "Print it or write it down, then delete the download."),
     el("div", { class: "spacer" }), el("label", { class: "check" }, saved, el("span", {}, "I've saved my Emergency Kit")), el("div", { class: "spacer" }), goBtn);
@@ -436,7 +436,7 @@ async function renderRecoverStart() {
   formHandler(form, err, async () => { p.check(); const { secretKey } = await fv.finishRecovery(p.a.input.value); renderEmergencyKit(secretKey, startMain); });
   finish.append(el("h3", {}, "Choose a new master password"), form);
   authShell(el("h1", {}, "Recover with family"),
-    el("p", { class: "lead" }, `Any ${session.threshold} of your helpers can help. Show each one their code — they scan it in their FamVault (Family → Help someone recover) and show you a reply.`),
+    el("p", { class: "lead" }, `Any ${session.threshold} of your helpers can help. Show each one their code — they scan it in their CredSafe (Family → Help someone recover) and show you a reply.`),
     progress, el("div", { class: "spacer" }),
     ...session.requests.map((r) => el("details", { class: "card" }, el("summary", { style: "cursor:pointer;font-weight:600" }, `Code for ${r.helper.name}`),
       el("div", { class: "small muted", style: "margin:6px 0" }, `${r.helper.name}'s key: `, el("span", { class: "mono" }, r.helper.fingerprint)), codeBox(r.code, "Request code"))),
@@ -483,7 +483,7 @@ function linkBox(url, label) {
     el("div", { class: "mono small code-text" }, url.length > 90 ? url.slice(0, 60) + "…" + url.slice(-16) : url),
     el("div", { class: "row", style: "justify-content:center;flex-wrap:wrap" },
       el("button", { type: "button", class: "btn sm primary", onclick: () => navigator.clipboard.writeText(url).then(() => toast(`${label} copied`), () => toast("Couldn't copy")) }, icon("copy"), "Copy link"),
-      navigator.share ? el("button", { type: "button", class: "btn sm", onclick: () => navigator.share({ title: "FamVault", text: "Join me on FamVault, our family password manager:", url }).catch(() => {}) }, "Share…") : null));
+      navigator.share ? el("button", { type: "button", class: "btn sm", onclick: () => navigator.share({ title: "CredSafe", text: "Join me on CredSafe, our family password manager:", url }).catch(() => {}) }, "Share…") : null));
 }
 function lockApp(msg) {
   fv.lock(); state.selected = null; state.editing = null;
@@ -721,7 +721,7 @@ function detailPane() {
       el("div", { class: "fields" }, it.passkeys.map((p) => el("div", { class: "f" }, el("span", { class: "pk-ico" }, icon("passkey")),
         el("div", { class: "grow" }, el("div", { class: "lbl" }, p.rpId), el("div", { class: "val" }, p.userName || p.userDisplayName || "Passkey"),
           el("div", { class: "small faint" }, [p.createdAt ? `Created ${fmtDate(p.createdAt)}` : "", p.format ? `from ${SOURCES[p.format] || p.format}` : ""].filter(Boolean).join(" · ")))))),
-      el("div", { class: "small muted", style: "margin-top:6px" }, "Stored encrypted with this item. FamVault's phone apps will sign in with it; in a browser, websites ask the password manager built into your phone or computer instead.")) : null,
+      el("div", { class: "small muted", style: "margin-top:6px" }, "Stored encrypted with this item. CredSafe's phone apps will sign in with it; in a browser, websites ask the password manager built into your phone or computer instead.")) : null,
     it.notes ? el("div", {}, el("div", { class: "section-title" }, "Notes"), el("div", { class: "card", style: "white-space:pre-wrap;word-break:break-word" }, it.notes)) : null,
     it.passwordHistory?.length ? el("details", {}, el("summary", { class: "section-title", style: "cursor:pointer" }, `Password history (${it.passwordHistory.length})`),
       el("div", { class: "fields" }, it.passwordHistory.map((h) => field(fmtDate(h.changedAt), h.password, { secret: true })))) : null,
@@ -788,7 +788,7 @@ function contactChecklist(excludeIds = [], provider = null) {
 async function newVaultDialog() {
   const name = el("input", { type: "text", placeholder: "e.g. Family, Streaming, Kids' school" });
   if (home() === "local") {
-    const r = await dialog("Shared vaults need cloud storage", el("p", { style: "margin:0" }, "A shared vault lives in Google Drive or OneDrive so family members can open it. Move your FamVault there first — it keeps everything you have."),
+    const r = await dialog("Shared vaults need cloud storage", el("p", { style: "margin:0" }, "A shared vault lives in Google Drive or OneDrive so family members can open it. Move your CredSafe there first — it keeps everything you have."),
       [{ label: "Not now" }, { label: "Back up & sync…", cls: "primary", value: "move" }]);
     if (r === "move") moveToCloudDialog();
     return;
@@ -808,7 +808,7 @@ async function newVaultDialog() {
 function shareInstructions(vaultId) {
   const v = fv.vault(vaultId);
   return dialog("Tell your family", el("div", { class: "stack" },
-    el("p", { style: "margin:0" }, `"${v.name}" is now shared in your ${storageOf(v.provider)}. Each person opens it once: in FamVault, tap "Open a shared vault" and scan or paste this code.`),
+    el("p", { style: "margin:0" }, `"${v.name}" is now shared in your ${storageOf(v.provider)}. Each person opens it once: in CredSafe, tap "Open a shared vault" and scan or paste this code.`),
     codeBox(fv.inviteCode(vaultId), "Invite code"), el("p", { class: "small muted", style: "margin:0" }, "The code only works for people you added — it doesn't contain any passwords.")), [{ label: "Done", cls: "primary" }]);
 }
 async function joinVaultDialog() {
@@ -819,8 +819,8 @@ async function joinVaultDialog() {
     const p = inv?.provider;
     hint.textContent = !p ? "" : p !== home() && !fv.links[p]
       ? `This vault is kept in ${inv.ownerName}'s ${STORAGE_NAME[p]}. You'll be asked to sign in to ${PROVIDERS[p]} once (any ${PROVIDERS[p]} account; tell ${inv.ownerName} which email so they can add it).`
-      : p === "google" ? (auth.mode === "android" ? "If FamVault says it can't find the vault, open it once in FamVault on a computer or in the phone's browser — Google then lets this app open it too." : "Google will ask you to pick the vault file — that's how FamVault gets permission to open just that file.")
-      : auth.microsoft.hasShared() ? "" : "Microsoft will ask once to let FamVault open files people share with you. FamVault only opens the vault files you choose.";
+      : p === "google" ? (auth.mode === "android" ? "If CredSafe says it can't find the vault, open it once in CredSafe on a computer or in the phone's browser — Google then lets this app open it too." : "Google will ask you to pick the vault file — that's how CredSafe gets permission to open just that file.")
+      : auth.microsoft.hasShared() ? "" : "Microsoft will ask once to let CredSafe open files people share with you. CredSafe only opens the vault files you choose.";
   };
   code.ta.addEventListener("input", updateHint);
   await dialog("Open a shared vault", el("div", { class: "stack" },
@@ -922,7 +922,7 @@ function familyPage() {
   C.accountFingerprint(fv.me.publicKey, fv.me.signPublicKey).then((f) => { fpEl.textContent = f; });
 
   page.append(el("div", { class: "card stack invite-card" }, el("b", {}, "Invite someone new"),
-    el("div", { class: "small muted" }, "Send this link to a family member. It opens FamVault, they sign up with Google or Microsoft, and you're both added to each other's contacts."),
+    el("div", { class: "small muted" }, "Send this link to a family member. It opens CredSafe, they sign up with Google or Microsoft, and you're both added to each other's contacts."),
     el("details", {}, el("summary", { class: "btn sm primary", style: "display:inline-flex" }, icon("users"), "Get my invite link"), el("div", { style: "margin-top:10px" }, linkBox(inviteLink(), "Invite link")))));
 
   page.append(el("div", { class: "card stack" }, el("b", {}, "My contact card"),
@@ -1004,7 +1004,7 @@ async function helpRecoverDialog() {
   await dialog("Help someone recover", el("div", { class: "stack" }, req.node, out), [{ label: "Close" }, { label: "Continue", cls: "primary", onClick: async () => {
     try {
       const who = await fv.describeRecoveryRequest(req.ta.value);
-      const sure = await confirmDialog(`Help ${who.name}?`, `${who.name} is asking for your help to get back into FamVault. Only continue if you're with them (or on a call you trust) and they asked you.${who.isContact ? "" : " Warning: they're not in your contacts."}`, "Yes, help them", false);
+      const sure = await confirmDialog(`Help ${who.name}?`, `${who.name} is asking for your help to get back into CredSafe. Only continue if you're with them (or on a call you trust) and they asked you.${who.isContact ? "" : " Warning: they're not in your contacts."}`, "Yes, help them", false);
       if (!sure) return false;
       const reply = await fv.answerRecoveryRequest(req.ta.value);
       out.replaceChildren(el("p", { class: "small", style: "margin:0" }, `Show this to ${who.name} — they scan it on their screen:`), codeBox(reply, "Reply"));
@@ -1017,16 +1017,16 @@ async function helpRecoverDialog() {
 const IMPORT_HOW = {
   bitwarden: { title: "Bitwarden", file: ".json", accept: ".json,.zip",
     steps: ["Open the Bitwarden web vault or desktop app.", "Tools (or Settings → Vault) → Export vault.", "File format: “.json” — not “.json (Encrypted)”.", "Enter your Bitwarden master password → Export."],
-    direct: "Bitwarden", directSteps: ["Update the Bitwarden app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick Bitwarden.", "Unlock Bitwarden and approve sending your items to FamVault."],
+    direct: "Bitwarden", directSteps: ["Update the Bitwarden app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick Bitwarden.", "Unlock Bitwarden and approve sending your items to CredSafe."],
     note: "Brings passwords, 2FA codes, notes, cards, identities and passkeys (the .json file includes passkeys too)." },
   "1password": { title: "1Password", file: ".1pux", accept: ".1pux,.zip,.csv",
     steps: ["Open the 1Password desktop app (Mac or Windows).", "File → Export → choose your account.", "Format: 1PUX → Export Data."],
-    direct: "1Password", directSteps: ["Update the 1Password app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick 1Password.", "Unlock 1Password and approve sending your items to FamVault."],
-    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of export files: to bring passkeys too, import directly from the 1Password app in FamVault's Android app." },
+    direct: "1Password", directSteps: ["Update the 1Password app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick 1Password.", "Unlock 1Password and approve sending your items to CredSafe."],
+    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of export files: to bring passkeys too, import directly from the 1Password app in CredSafe's Android app." },
   google: { title: "Google Password Manager", file: ".csv", accept: ".csv",
     steps: ["Go to passwords.google.com (or Chrome → Settings → Passwords).", "Settings ⚙ → Export passwords → Download file.", "Confirm with your Google password or phone."],
     direct: "Google Password Manager", directSteps: ["Update Google Play services on this phone.", "Tap the button: Android lists your password apps. Pick Google Password Manager.", "Confirm with your screen lock."],
-    note: "Brings website passwords and notes. Google only hands over passkeys app-to-app: import directly from Google Password Manager in FamVault's Android app." },
+    note: "Brings website passwords and notes. Google only hands over passkeys app-to-app: import directly from Google Password Manager in CredSafe's Android app." },
   other: { title: "Other", file: ".csv or .json", accept: ".csv,.json",
     steps: ["Export a CSV from any password manager or browser (columns like name, url, username, password), or a Credential Exchange (.json) file."],
     note: "Credential Exchange files can include passkeys." },
@@ -1077,11 +1077,11 @@ async function importDialog(sourceKey = null) {
           ...["Bitwarden", "1Password", "Google Password Manager"].map((a) => el("button", { type: "button", class: "btn primary", onclick: () => fromApps(a) }, icon("import"), `From ${a === "Google Password Manager" ? "Google" : a}`)),
           el("button", { type: "button", class: "btn", onclick: () => fromApps() }, "Another app…"))) : null,
       !native.canImportFromApps ? el("div", { class: "note small" }, /iPhone|iPad/.test(navigator.userAgent)
-        ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a FamVault phone app. On iPhone that app isn't built yet, so use an export file below."
+        ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a CredSafe phone app. On iPhone that app isn't built yet, so use an export file below."
         : /Android/.test(navigator.userAgent)
-          ? el("span", {}, "You're using FamVault in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the FamVault Android app: ",
-              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-016", target: "_blank", rel: "noopener" }, "download page"), ".")
-          : "Importing straight from another password app (no file) works in the FamVault Android app. On a computer, use an export file below.") : null,
+          ? el("span", {}, "You're using CredSafe in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the CredSafe Android app: ",
+              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-017", target: "_blank", rel: "noopener" }, "download page"), ".")
+          : "Importing straight from another password app (no file) works in the CredSafe Android app. On a computer, use an export file below.") : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),
         el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.directSteps.map((t) => el("li", {}, t))),
@@ -1109,9 +1109,9 @@ async function importDialog(sourceKey = null) {
       const r = await fv.importItems(parsed.items, vsel.value);
       state.view = "items"; state.filter = vsel.value; render(); syncSoon();
       await dialog("Import finished", el("div", { class: "stack" }, el("p", { style: "margin:0" }, `${r.added} added, ${r.updated} updated${r.passkeys ? `, ${r.passkeys} passkey${r.passkeys === 1 ? "" : "s"} saved` : ""}.`),
-        parsed.fromApp ? el("div", { class: "small muted" }, `Everything is now stored in FamVault. You can keep using ${parsed.fromApp} or uninstall it — your passkeys stay here.`)
+        parsed.fromApp ? el("div", { class: "small muted" }, `Everything is now stored in CredSafe. You can keep using ${parsed.fromApp} or uninstall it — your passkeys stay here.`)
           : el("div", { class: "warnbox small" }, "Now delete the export file from your Downloads (and empty the bin): it holds your passwords unencrypted."),
-        el("div", { class: "small muted" }, parsed.fromApp ? `To pick up later changes, run Import → Directly from an app again and choose ${parsed.fromApp} — FamVault updates what changed and skips the rest.` : "To pick up later changes, export again and import the new file — FamVault updates what changed and skips the rest.")), [{ label: "Done", cls: "primary" }]);
+        el("div", { class: "small muted" }, parsed.fromApp ? `To pick up later changes, run Import → Directly from an app again and choose ${parsed.fromApp} — CredSafe updates what changed and skips the rest.` : "To pick up later changes, export again and import the new file — CredSafe updates what changed and skips the rest.")), [{ label: "Done", cls: "primary" }]);
     } catch (e) { toast(errMsg(e)); return false; }
   } }]);
 }
@@ -1381,7 +1381,7 @@ function settingsPage() {
   return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
     el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), home() === "local" ? "Kept on this device only" : `${storageOf()}: ${fv.me.email}`))),
       el("div", { class: "row", style: "flex-wrap:wrap" },
-        el("button", { class: "btn sm", onclick: async () => download("FamVault-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
+        el("button", { class: "btn sm", onclick: async () => download("CredSafe-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
     home() === "local" ? backupCard() : null,
@@ -1389,12 +1389,12 @@ function settingsPage() {
     el("div", { class: "card stack" }, el("b", {}, "Security"), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
         el("button", { class: "btn sm danger", onclick: async () => {
-          if (await confirmDialog("Remove FamVault from this device?", home() === "local" ? "Your vault is only on this device, so this deletes it for good — passwords, passkeys and all. Move it to Google Drive or OneDrive first if you want to keep it." : `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, home() === "local" ? "Delete my vault" : "Remove from device")) {
+          if (await confirmDialog("Remove CredSafe from this device?", home() === "local" ? "Your vault is only on this device, so this deletes it for good — passwords, passkeys and all. Move it to Google Drive or OneDrive first if you want to keep it." : `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, home() === "local" ? "Delete my vault" : "Remove from device")) {
             auth.google.signOut(); auth.microsoft.signOut(); clearPendingLink(); await fv.forgetDevice(); location.reload();
           }
         } }, "Remove from this device"))),
     el("div", { class: "card stack" }, el("b", {}, "Moving to a new phone"),
-      el("div", { class: "small muted" }, home() === "local" ? "Your vault is only on this phone. First use Back up & sync above; then on the new phone open FamVault, sign in with that Google or Microsoft account and enter your Secret Key and master password." : `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open FamVault, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
+      el("div", { class: "small muted" }, home() === "local" ? "Your vault is only on this phone. First use Back up & sync above; then on the new phone open CredSafe, sign in with that Google or Microsoft account and enter your Secret Key and master password." : `Everything is already backed up (encrypted) in your ${storageOf()}. On the new phone, open CredSafe, tap "Continue with ${PROVIDERS[home()]}" with the same account, and enter your Secret Key and master password.`)),
     el("div", { class: "card stack" }, el("b", {}, "Import passwords & passkeys"),
       el("div", { class: "small muted" }, "Bring everything in from Bitwarden, 1Password or Google Password Manager. Import again any time to pick up changes — nothing is duplicated."),
       el("div", {}, el("button", { class: "btn sm primary", onclick: () => importDialog() }, icon("import"), "Import…"))),
@@ -1421,7 +1421,7 @@ function backupCard() {
 }
 async function moveToCloudDialog() {
   const choice = await dialog("Back up & sync", el("div", { class: "stack" },
-    el("p", { style: "margin:0" }, "Where should FamVault keep your encrypted vault?"),
+    el("p", { style: "margin:0" }, "Where should CredSafe keep your encrypted vault?"),
     el("div", { class: "small muted" }, "Same master password and Secret Key afterwards. Google or Microsoft only ever store scrambled data.")),
     [{ label: "Cancel" }, ...CLOUD.filter((p) => auth.enabled.includes(p)).map((p) => ({ label: STORAGE_NAME[p], cls: "primary", value: p }))]);
   if (!choice) return;
@@ -1436,9 +1436,9 @@ async function moveToCloudDialog() {
   render(); syncSoon();
   const sk = (await fv.deviceInfo()).secretKey;
   await dialog("Your vault is backed up", el("div", { class: "stack" },
-    el("p", { style: "margin:0" }, `FamVault now lives in ${STORAGE_NAME[choice]} (${done}) and syncs automatically. On a new device, tap “Continue with ${PROVIDERS[choice]}” and use your same Secret Key and master password.`),
+    el("p", { style: "margin:0" }, `CredSafe now lives in ${STORAGE_NAME[choice]} (${done}) and syncs automatically. On a new device, tap “Continue with ${PROVIDERS[choice]}” and use your same Secret Key and master password.`),
     el("div", { class: "warnbox small" }, "Download your updated Emergency Kit — it now names your account."),
-    el("button", { class: "btn", onclick: () => download("FamVault-Emergency-Kit.txt", emergencyKitText(sk)) }, "Download Emergency Kit")),
+    el("button", { class: "btn", onclick: () => download("CredSafe-Emergency-Kit.txt", emergencyKitText(sk)) }, "Download Emergency Kit")),
     [{ label: "Done", cls: "primary" }]);
 }
 /** Sign in to a second provider from inside the app (test mode asks for the pretend account). */
@@ -1456,11 +1456,11 @@ function linkedSignInsCard() {
   const other = home() === "google" ? "microsoft" : "google";
   const linked = fv.links[other];
   return el("div", { class: "card stack" }, el("b", {}, "Linked sign-ins"),
-    el("div", { class: "member" }, providerMark(home()), el("div", { class: "grow" }, el("div", {}, fv.me.email), el("div", { class: "small muted" }, `${PROVIDERS[home()]} · where your FamVault lives`))),
+    el("div", { class: "member" }, providerMark(home()), el("div", { class: "grow" }, el("div", {}, fv.me.email), el("div", { class: "small muted" }, `${PROVIDERS[home()]} · where your CredSafe lives`))),
     linked
       ? el("div", { class: "member" }, providerMark(other), el("div", { class: "grow" }, el("div", {}, linked), el("div", { class: "small muted" }, `${PROVIDERS[other]} · opens vaults kept in ${STORAGE_NAME[other]}`)),
           el("button", { class: "btn sm", onclick: async () => { try { await fv.unlinkProvider(other); auth.of(other).signOut(); render(); toast("Removed"); } catch (e) { toast(errMsg(e)); } } }, "Remove"))
-      : el("div", { class: "stack" }, el("div", { class: "small muted" }, `Family members whose FamVault is in ${STORAGE_NAME[other]} can only share vaults with a ${PROVIDERS[other]} account. Add one here (any ${PROVIDERS[other]} account works, even a free new one), then give them your updated contact card.`),
+      : el("div", { class: "stack" }, el("div", { class: "small muted" }, `Family members whose CredSafe is in ${STORAGE_NAME[other]} can only share vaults with a ${PROVIDERS[other]} account. Add one here (any ${PROVIDERS[other]} account works, even a free new one), then give them your updated contact card.`),
           el("button", { class: "btn sm", onclick: async () => {
             try { await signInTo(other); const email = await fv.linkProvider(other); render(); toast(`Linked ${email}. Send your contact card again to people who share with you.`); }
             catch (e) { toast(errMsg(e)); }

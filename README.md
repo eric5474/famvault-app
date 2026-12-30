@@ -1,6 +1,6 @@
-# FamVault
+# CredSafe
 
-FamVault is a family password manager. Everything is encrypted on your own device before it syncs to
+CredSafe is a family password manager. Everything is encrypted on your own device before it syncs to
 your own Google Drive or OneDrive. This repository holds only the app's code and the Android app —
 no passwords or personal data.
 
@@ -9,20 +9,20 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.6)
+## Android app (test version 0.1.7)
 
-**Download:** [FamVault-android-0.1.6.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.6.apk)
+**Download:** [CredSafe-android-0.1.7.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.7.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
-1Password, Google Password Manager, Bitwarden or Dashlane into FamVault without an export file.
+1Password, Google Password Manager, Bitwarden or Dashlane into CredSafe without an export file.
 
 To install:
 
 1. Open the download link above on your Android phone.
 2. When Android asks, allow your browser to **install unknown apps** (Settings opens; switch it on, go back).
 3. Tap **Install**. If Play Protect warns about an unknown app, tap **More details → Install anyway**.
-4. Open FamVault and sign in with the same Google or Microsoft account you use on the web.
+4. Open CredSafe and sign in with the same Google or Microsoft account you use on the web.
 
 > **Test version.** Google and Microsoft sign-in in the Android app start working once the app is
 > registered with them (in progress). Until then, choose **Start without an account**: your vault stays
@@ -38,8 +38,8 @@ To check the file you downloaded is the real one, its SHA-256 is:
 Open **Chats** to send messages, photos and videos (up to 100 MB each) to a family member.
 Everything is encrypted on your phone first; only you and the person you're chatting with
 can read it. Messages are stored in each sender's own Google Drive as encrypted files that
-only FamVault can make sense of.
+only CredSafe can make sense of.
 
-To chat, both of you need FamVault 0.1.6 or newer and each other's **latest** contact card:
+To chat, both of you need CredSafe 0.1.7 or newer and each other's **latest** contact card:
 if someone shows "Can't chat yet", tap them and send your link again (they do the same).
 Chat currently works between Google accounts.

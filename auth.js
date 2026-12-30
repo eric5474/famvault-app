@@ -13,7 +13,7 @@ const MS_AUTHORITY = "https://login.microsoftonline.com/common/oauth2/v2.0";
 
 export class AuthNeeded extends Error {
   constructor(provider, shared = false) {
-    super(provider === "microsoft" ? (shared ? "Allow FamVault to open vaults shared with you in OneDrive" : "Please sign in to Microsoft again") : "Please reconnect Google Drive");
+    super(provider === "microsoft" ? (shared ? "Allow CredSafe to open vaults shared with you in OneDrive" : "Please sign in to Microsoft again") : "Please reconnect Google Drive");
     this.provider = provider; this.shared = shared;
   }
 }
@@ -67,7 +67,7 @@ export function createAuth(config) {
       await new Promise((resolve, reject) => {
         tokenClient.callback = (resp) => {
           if (resp.error) return reject(new Error(resp.error_description || resp.error));
-          if (!window.google.accounts.oauth2.hasGrantedAllScopes(resp, ...GOOGLE_SCOPES.split(" "))) return reject(new Error("FamVault needs access to its own files in your Google Drive to sync."));
+          if (!window.google.accounts.oauth2.hasGrantedAllScopes(resp, ...GOOGLE_SCOPES.split(" "))) return reject(new Error("CredSafe needs access to its own files in your Google Drive to sync."));
           g.set({ value: resp.access_token, exp: Date.now() + (resp.expires_in - 60) * 1000 });
           resolve();
         };
@@ -100,7 +100,7 @@ export function createAuth(config) {
       if (fileId && typeof view.setFileIds === "function") view.setFileIds(fileId);
       return new Promise((resolve, reject) => {
         new P.PickerBuilder().addView(view).setOAuthToken(g.get().value).setDeveloperKey(config.googleApiKey).setAppId(config.googleAppId)
-          .setTitle("Choose the shared FamVault vault").setCallback((d) => {
+          .setTitle("Choose the shared CredSafe vault").setCallback((d) => {
             if (d.action === P.Action.PICKED) resolve(d.docs[0].id);
             else if (d.action === P.Action.CANCEL) reject(new Error("No vault chosen"));
           }).build().setVisible(true);

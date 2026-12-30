@@ -57,8 +57,8 @@ export class Chat {
   get mailboxId() { return this.#state.mailbox?.fileId || null; }
   canChat(c) { return !!(c && !c.removed && c.mailbox); }
   whyNot(c) {
-    if (!this.available) return this.fv.provider === "local" ? "Chat needs your FamVault in Google Drive: Settings → Back up & sync." : "Chat works with Google accounts for now.";
-    if (!c?.mailbox) return `${c?.name || "They"} need${c ? "s" : ""} the latest FamVault and to send you their card again (Family → Share my card).`;
+    if (!this.available) return this.fv.provider === "local" ? "Chat needs your CredSafe in Google Drive: Settings → Back up & sync." : "Chat works with Google accounts for now.";
+    if (!c?.mailbox) return `${c?.name || "They"} need${c ? "s" : ""} the latest CredSafe and to send you their card again (Family → Share my card).`;
     return null;
   }
 
@@ -89,7 +89,7 @@ export class Chat {
     try { await this.h.syncAccount(); } catch { /* offline: create anyway */ }
     if (this.mailboxId) return this.mailboxId;
     const file = { format: MAILBOX_FORMAT, accountId: this.me.accountId, entries: {}, updatedAt: nowMs() };
-    const r = await this.#drive.create({ name: "FamVault chat mailbox.famvault", mimeType: MIME, content: JSON.stringify(file), appProperties: { famvault: "mailbox" } });
+    const r = await this.#drive.create({ name: "CredSafe chat mailbox.famvault", mimeType: MIME, content: JSON.stringify(file), appProperties: { famvault: "mailbox" } });
     await this.#drive.makePublic(r.id);
     this.#state.mailbox = { fileId: r.id, createdAt: nowMs(), updatedAt: nowMs() };
     await this.h.saveData();
@@ -119,7 +119,7 @@ export class Chat {
     const key = C.b64(keyRaw);
     const body = { from: this.me.accountId, to: cid, ops: [], ack: [] };
     const file = { format: DROP_FORMAT, enc: await C.encryptJSON(await C.aesKeyFromRaw(keyRaw), body, dropAad(this.me.accountId, cid)) };
-    const r = await this.#drive.create({ name: "FamVault chat.famvault", mimeType: MIME, content: JSON.stringify(file), appProperties: { famvault: "chat" } });
+    const r = await this.#drive.create({ name: "CredSafe chat.famvault", mimeType: MIME, content: JSON.stringify(file), appProperties: { famvault: "chat" } });
     await this.#drive.makePublic(r.id);
     const entry = await C.rsaWrap(c.publicKey, te.encode(JSON.stringify({ o: r.id, k: key })));
     const ek = await entryKey(this.me.accountId, cid);
@@ -320,7 +320,7 @@ export class Chat {
       const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: te.encode(attAad(id)) }, await C.aesKeyFromRaw(keyRaw), f.bytes));
       const blob = new Uint8Array(12 + ct.length); blob.set(iv); blob.set(ct, 12);
       await this.#store.set(`chatmedia:${id}`, blob); // my copy, still encrypted
-      const r = await this.#drive.create({ name: "FamVault chat file.famvault", mimeType: "application/octet-stream", content: blob, appProperties: { famvault: "chat-file" } });
+      const r = await this.#drive.create({ name: "CredSafe chat file.famvault", mimeType: "application/octet-stream", content: blob, appProperties: { famvault: "chat-file" } });
       await this.#drive.makePublic(r.id);
       att.push({ id, fileId: r.id, k: C.b64(keyRaw), name: f.name || "file", mime: f.mime || "application/octet-stream", size: f.bytes.length,
         ...(f.thumb ? { thumb: f.thumb } : {}), ...(f.w ? { w: f.w, h: f.h } : {}), ...(f.dur ? { dur: f.dur } : {}) });
