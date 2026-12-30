@@ -1017,13 +1017,16 @@ async function helpRecoverDialog() {
 const IMPORT_HOW = {
   bitwarden: { title: "Bitwarden", file: ".json", accept: ".json,.zip",
     steps: ["Open the Bitwarden web vault or desktop app.", "Tools (or Settings → Vault) → Export vault.", "File format: “.json” — not “.json (Encrypted)”.", "Enter your Bitwarden master password → Export."],
-    note: "Brings passwords, 2FA codes, notes, cards, identities and passkeys." },
+    direct: "Bitwarden", directSteps: ["Update the Bitwarden app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick Bitwarden.", "Unlock Bitwarden and approve sending your items to FamVault."],
+    note: "Brings passwords, 2FA codes, notes, cards, identities and passkeys (the .json file includes passkeys too)." },
   "1password": { title: "1Password", file: ".1pux", accept: ".1pux,.zip,.csv",
     steps: ["Open the 1Password desktop app (Mac or Windows).", "File → Export → choose your account.", "Format: 1PUX → Export Data."],
-    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of export files — to bring passkeys too, use “Import → Directly from an app on this phone” in FamVault's Android app." },
+    direct: "1Password", directSteps: ["Update the 1Password app and sign in to it on this phone.", "Tap the button: Android lists your password apps. Pick 1Password.", "Unlock 1Password and approve sending your items to FamVault."],
+    note: "Brings passwords, 2FA codes, notes, cards and other items. 1Password leaves passkeys out of export files: to bring passkeys too, import directly from the 1Password app in FamVault's Android app." },
   google: { title: "Google Password Manager", file: ".csv", accept: ".csv",
     steps: ["Go to passwords.google.com (or Chrome → Settings → Passwords).", "Settings ⚙ → Export passwords → Download file.", "Confirm with your Google password or phone."],
-    note: "Brings website passwords and notes. Google only hands over passkeys app-to-app: use “Import → Directly from an app on this phone” in FamVault's Android app." },
+    direct: "Google Password Manager", directSteps: ["Update Google Play services on this phone.", "Tap the button: Android lists your password apps. Pick Google Password Manager.", "Confirm with your screen lock."],
+    note: "Brings website passwords and notes. Google only hands over passkeys app-to-app: import directly from Google Password Manager in FamVault's Android app." },
   other: { title: "Other", file: ".csv or .json", accept: ".csv,.json",
     steps: ["Export a CSV from any password manager or browser (columns like name, url, username, password), or a Credential Exchange (.json) file."],
     note: "Credential Exchange files can include passkeys." },
@@ -1046,10 +1049,11 @@ async function importDialog(sourceKey = null) {
     e.target.value = ""; draw();
   } });
   vsel.addEventListener("change", async () => { if (parsed) { plan = await fv.importItems(parsed.items, vsel.value, { dryRun: true }); draw(); } });
-  const fromApps = async () => {
+  const fromApps = async (expected = null) => {
     try {
       const r = await native.call("importFromApps");
-      if (!r.ok) { if (r.code !== "cancelled") toast(r.message); return; }
+      if (!r.ok) { if (r.code !== "cancelled") toast(r.code === "none" && expected ? `${expected} didn't offer to share its items. Update ${expected}, sign in to it, and try again, or use an export file.` : r.message); return; }
+      if (expected && r.fromApp !== expected) toast(`You picked ${r.fromApp}: showing what's in ${r.fromApp}`);
       const text = await (await fetch(r.url, { cache: "no-store" })).text();
       parsed = await readImport({ name: "transfer.cxf.json", bytes: new TextEncoder().encode(text) });
       const key = { "1Password": "1password", "Google Password Manager": "google", Bitwarden: "bitwarden", Dashlane: "dashlane" }[r.fromApp] || "cxf";
@@ -1067,10 +1071,16 @@ async function importDialog(sourceKey = null) {
     body.replaceChildren(...[
       native.canImportFromApps ? el("div", { class: "card stack import-direct" },
         el("b", {}, "Directly from an app on this phone"),
-        el("div", { class: "small muted" }, "Moves passwords and passkeys straight from 1Password, Google Password Manager, Bitwarden or Dashlane — no file. Android asks which app, then that app asks you to approve."),
-        lab("Import into", sourceKey === "phone" ? el("span", {}, vaultName(vsel.value)) : vsel),
-        el("div", {}, el("button", { type: "button", class: "btn primary", onclick: fromApps }, icon("import"), parsed && sourceKey === "phone" ? "Choose another app…" : "Choose app…"))) : null,
+        el("div", { class: "small muted" }, "Moves passwords and passkeys straight from another password app on this phone, with no file. Android asks which app, then that app asks you to approve."),
+        lab("Import into", sourceKey === "phone" || h ? el("span", {}, vaultName(vsel.value)) : vsel),
+        el("div", { style: "display:flex;flex-wrap:wrap;gap:8px" },
+          ...["Bitwarden", "1Password", "Google Password Manager"].map((a) => el("button", { type: "button", class: "btn primary", onclick: () => fromApps(a) }, icon("import"), `From ${a === "Google Password Manager" ? "Google" : a}`)),
+          el("button", { type: "button", class: "btn", onclick: () => fromApps() }, "Another app…"))) : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
+      h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),
+        el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.directSteps.map((t) => el("li", {}, t))),
+        el("div", {}, el("button", { type: "button", class: "btn primary", onclick: () => fromApps(h.direct) }, icon("import"), `Import from ${h.title}`)),
+        el("div", { class: "small muted" }, "Or use an export file:")) : null,
       h ? el("div", { class: "card stack" }, el("b", {}, `1. Export from ${h.title}`), el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.steps.map((t) => el("li", {}, t))),
         el("div", { class: "small muted" }, h.note)) : null,
       h ? el("div", { class: "card stack" }, el("b", {}, "2. Choose the file"), lab("Import into", vsel),
