@@ -1076,6 +1076,12 @@ async function importDialog(sourceKey = null) {
         el("div", { style: "display:flex;flex-wrap:wrap;gap:8px" },
           ...["Bitwarden", "1Password", "Google Password Manager"].map((a) => el("button", { type: "button", class: "btn primary", onclick: () => fromApps(a) }, icon("import"), `From ${a === "Google Password Manager" ? "Google" : a}`)),
           el("button", { type: "button", class: "btn", onclick: () => fromApps() }, "Another app…"))) : null,
+      !native.canImportFromApps ? el("div", { class: "note small" }, /iPhone|iPad/.test(navigator.userAgent)
+        ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a FamVault phone app. On iPhone that app isn't built yet, so use an export file below."
+        : /Android/.test(navigator.userAgent)
+          ? el("span", {}, "You're using FamVault in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the FamVault Android app: ",
+              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-016", target: "_blank", rel: "noopener" }, "download page"), ".")
+          : "Importing straight from another password app (no file) works in the FamVault Android app. On a computer, use an export file below.") : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),
         el("ol", { class: "small", style: "margin:0;padding-left:20px" }, h.directSteps.map((t) => el("li", {}, t))),
