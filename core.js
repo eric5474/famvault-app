@@ -293,7 +293,8 @@ export class FamVault {
     };
     if (rd.chat || ld.chat) {
       const ms = [rd.chat?.mailbox, ld.chat?.mailbox].filter(Boolean).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      md.chat = { mailbox: ms[0] || null, outboxes: FamVault.#mergeMaps(rd.chat?.outboxes, ld.chat?.outboxes) };
+      md.chat = { mailbox: ms[0] || null, drops: FamVault.#mergeMaps(rd.chat?.drops, ld.chat?.drops) };
+      if (rd.chat?.outboxes || ld.chat?.outboxes) md.chat.outboxes = FamVault.#mergeMaps(rd.chat?.outboxes, ld.chat?.outboxes); // 0.1.4, removed on next start
     }
     if (C.canonical(md) !== C.canonical(rd)) out.data = await C.encryptJSON(this.adk, md, aad);
     return { file: out, data: md };
@@ -1090,8 +1091,8 @@ export function siteMatches(savedUrl, pageUrl) {
 /** Simple in-memory store (tests); the browser uses IndexedDB (store-idb.js). */
 export class MemoryStore {
   constructor() { this.m = new Map(); }
-  async get(k) { const v = this.m.get(k); return v === undefined ? undefined : clone(v); }
-  async set(k, v) { this.m.set(k, clone(v)); }
+  async get(k) { const v = this.m.get(k); return v === undefined ? undefined : structuredClone(v); }
+  async set(k, v) { this.m.set(k, structuredClone(v)); } // like IndexedDB: keeps bytes (chat media) as bytes
   async del(k) { this.m.delete(k); }
   async keys(prefix = "") { return [...this.m.keys()].filter((k) => k.startsWith(prefix)); }
 }

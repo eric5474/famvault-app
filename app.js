@@ -77,6 +77,7 @@ const ICONS = {
   x: '<path d="M6 6l12 12M18 6 6 18"/>', dots: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
   cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18z"/>', qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"/>',
   chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>', send: '<path d="M4 12 20 4l-6 16-3-7z"/><path d="m11 13 9-9"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>', keep: '<path d="M6 3h12v18l-6-4-6 4z"/>',
   clip: '<path d="m20 11-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 16.7a1.7 1.7 0 0 1-2.4-2.4L15 6.6"/>',
   play: '<path d="M8 5v14l11-7z" fill="currentColor"/>', save: '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', join: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
@@ -1138,7 +1139,7 @@ function chatPage() {
 
 function chatList() {
   const wrap = el("div", { class: "page-inner stack" }, el("h2", {}, "Chats"),
-    el("p", { class: "muted", style: "margin:0" }, "Private messages, photos and videos with your family. Only you and the person you're chatting with can read them."));
+    el("p", { class: "muted", style: "margin:0" }, "Private messages, photos and videos with your family. They're kept only on your phones, encrypted. Google Drive just passes them along and they're deleted from it as soon as they arrive."));
   const list = el("div", { class: "stack" }, el("div", { class: "muted small" }, "Loading…"));
   wrap.append(list);
   fv.chat.conversations().then((rows) => {
@@ -1151,7 +1152,7 @@ function chatList() {
     list.replaceChildren(...rows.map((r) => el("div", { class: "card member chat-row" + (r.canChat ? "" : " off"), onclick: () => { if (r.canChat) go("chats", { chatWith: r.contact.accountId }); else chatNotReady(r.contact); } },
       avatar(r.contact.name),
       el("div", { class: "grow", style: "min-width:0" },
-        el("div", { class: "row", style: "gap:6px" }, el("b", { class: "grow" }, r.contact.name), r.last ? el("span", { class: "small faint" }, chatTime(r.last.at)) : null),
+        el("div", { class: "row", style: "gap:6px" }, el("b", { class: "grow" }, r.contact.name), r.timer ? el("span", { class: "small faint", title: "Disappearing messages" }, icon("timer"), TIMER_SHORT[r.timer]) : null, r.last ? el("span", { class: "small faint" }, chatTime(r.last.at)) : null),
         el("div", { class: "row", style: "gap:6px" }, el("div", { class: "small muted ellipsis grow" }, r.canChat ? preview(r.last) || "Say hello 👋" : "Can't chat yet: tap to see why"),
           r.unread ? el("span", { class: "badge" }, r.unread) : null)))));
   }).catch((e) => list.replaceChildren(el("div", { class: "error" }, errMsg(e))));
@@ -1168,6 +1169,9 @@ function chatTime(ts) {
   if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
+const TIMER_SHORT = { 0: "Off", 86400000: "24h", 604800000: "7d" };
+const TIMER_LONG = { 0: "Off", 86400000: "24 hours after viewing", 604800000: "7 days after viewing" };
+const fmtLeft = (ms) => (ms > 86400000 ? `${Math.ceil(ms / 86400000)}d` : ms > 3600000 ? `${Math.ceil(ms / 3600000)}h` : `${Math.max(1, Math.ceil(ms / 60000))}m`);
 const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -1215,31 +1219,47 @@ function conversation(cid) {
   let lastSig = null;
   async function update() {
     const msgs = await fv.chat.messages(cid);
-    const sig = msgs.map((m) => `${m.id}${m.sending ? "s" : ""}${m.read ? "r" : ""}`).join();
+    const timer = await fv.chat.timer(cid);
+    timerBtn.replaceChildren(icon("timer"), el("span", {}, TIMER_SHORT[timer]));
+    timerBtn.classList.toggle("on", !!timer);
+    const minute = Math.floor(Date.now() / 60000);
+    const sig = timer + "|" + msgs.map((m) => `${m.id}${m.sending ? "s" : ""}${m.read ? "r" : ""}${m.kept ? "k" : ""}${m.expiresAt ? minute : ""}`).join();
     if (sig === lastSig) return;
     lastSig = sig;
     const atBottom = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 80;
     const out = []; let day = null;
-    const lastMine = [...msgs].reverse().find((m) => m.mine);
+    const lastMine = [...msgs].reverse().find((m) => m.mine && !m.event);
     for (const m of msgs) {
       const d = new Date(m.at).toDateString();
       if (d !== day) { day = d; out.push(el("div", { class: "chat-day" }, new Date(m.at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }))); }
-      out.push(bubble(cid, m, m === lastMine));
+      out.push(m.event ? el("div", { class: "chat-day chat-event" }, icon("timer"),
+        `${m.event.by === "me" ? "You" : c.name} ${m.event.timer ? `turned on disappearing messages: ${TIMER_LONG[m.event.timer]}` : "turned off disappearing messages"}`)
+        : bubble(cid, m, m === lastMine));
     }
-    if (!msgs.length) out.push(el("div", { class: "empty" }, icon("chat"), el("p", {}, `Messages, photos and videos you send ${c.name} are encrypted on this phone. Only ${c.name} can read them.`)));
+    if (!msgs.length) out.push(el("div", { class: "empty" }, icon("chat"), el("p", {}, `Messages, photos and videos with ${c.name} are kept only on your two phones, encrypted. Only ${c.name} can read them.`)));
     msgsEl.replaceChildren(...out);
     if (atBottom || !update.done) msgsEl.scrollTop = msgsEl.scrollHeight;
     update.done = true;
     fv.chat.markRead(cid).then(() => fv.chat.unreadTotal()).then((n) => { if (n !== state.unread) { state.unread = n; document.querySelectorAll(".tabbar, .sidebar").length && updateBadges(); } }).catch(() => {});
   }
+  const timerBtn = el("button", { class: "btn small chat-timer", title: "Disappearing messages", onclick: async () => {
+    const cur = await fv.chat.timer(cid);
+    const pick = await dialog("Disappearing messages", el("div", { class: "stack" },
+      el("p", { style: "margin:0" }, `New messages disappear from both phones this long after ${c.name} (or you) first sees them. Tap Keep on a message to save it.`)),
+      Object.entries(TIMER_LONG).map(([v, label]) => ({ label: (Number(v) === cur ? "✓ " : "") + (v === "0" ? "Off" : label.replace(" after viewing", "")), value: Number(v), cls: Number(v) === cur ? "primary" : "" })));
+    if (pick === null || pick === undefined || pick === cur) return;
+    try { await fv.chat.setTimer(cid, pick); } catch (e) { toast(errMsg(e)); }
+    await update();
+  } });
   chatView = { cid, update };
   update();
+  const ticker = setInterval(() => { if (!document.body.contains(msgsEl)) return clearInterval(ticker); update(); }, 30000);
   setTimeout(() => chatTick(true), 50);
 
   return el("div", { class: "chat" },
     el("div", { class: "chat-head" },
       el("button", { class: "icon-btn", title: "Back", onclick: () => go("chats", { chatWith: null }) }, icon("back")),
-      avatar(c.name), el("div", { class: "grow" }, el("b", {}, c.name), el("div", { class: "small muted" }, "🔒 End-to-end encrypted"))),
+      avatar(c.name), el("div", { class: "grow" }, el("b", {}, c.name), el("div", { class: "small muted" }, "🔒 Kept only on your phones")), timerBtn),
     msgsEl,
     el("div", { class: "chat-compose" }, chips, status,
       el("div", { class: "row", style: "align-items:flex-end;gap:6px" },
@@ -1256,17 +1276,23 @@ function bubble(cid, m, isLastMine) {
   const kids = [];
   if (m.att?.length) kids.push(el("div", { class: "chat-att" + (m.att.length > 1 ? " multi" : "") }, ...m.att.map((a) => attNode(a))));
   if (m.text) kids.push(el("div", { class: "chat-text" }, m.text));
-  const meta = el("div", { class: "chat-meta" }, chatTime(m.at),
+  const timerInfo = m.ttl && !m.kept ? el("span", { class: "chat-ttl", title: "Disappearing message" }, icon("timer"), m.expiresAt ? fmtLeft(m.expiresAt - Date.now()) : "after viewing") : null;
+  const meta = el("div", { class: "chat-meta" }, m.kept ? el("span", { class: "chat-ttl" }, icon("keep"), "Kept") : timerInfo, chatTime(m.at),
     m.mine && isLastMine ? ` · ${m.sending ? "Sending…" : m.read ? "Read" : "Sent"}` : "");
   const b = el("div", { class: "chat-bubble" + (m.mine ? " mine" : "") + (m.sending ? " sending" : "") }, ...kids, meta);
-  if (m.mine && !m.sending) {
-    b.append(el("button", { class: "icon-btn chat-more", title: "Delete for everyone", "aria-label": "Delete for everyone", onclick: async (e) => {
-      e.stopPropagation();
-      if (!(await confirmDialog("Delete for everyone?", "This message, and any photo or video in it, is deleted for both of you.", "Delete"))) return;
-      try { await fv.chat.deleteMessage(cid, m.id); await chatView?.update(); } catch (er) { toast(errMsg(er)); }
-    } }, icon("trash")));
-  }
-  return el("div", { class: "chat-line" + (m.mine ? " mine" : "") }, b);
+  const tools = el("div", { class: "chat-tools" });
+  if (m.ttl) tools.append(el("button", { class: "icon-btn" + (m.kept ? " on" : ""), title: m.kept ? "Kept: tap to let it disappear" : "Keep (won't disappear)", "aria-label": m.kept ? "Stop keeping" : "Keep", onclick: async (e) => {
+    e.stopPropagation();
+    try { await fv.chat.keep(cid, m.id, !m.kept); await chatView?.update(); } catch (er) { toast(errMsg(er)); }
+  } }, icon("keep")));
+  if (!m.sending) tools.append(el("button", { class: "icon-btn", title: m.mine ? "Delete for everyone" : "Delete from this phone", "aria-label": "Delete", onclick: async (e) => {
+    e.stopPropagation();
+    const ok = m.mine ? await confirmDialog("Delete for everyone?", "This message, and any photo or video in it, is deleted from both phones.", "Delete")
+      : await confirmDialog("Delete from this phone?", "It's removed from your phone only.", "Delete");
+    if (!ok) return;
+    try { await fv.chat.deleteMessage(cid, m.id); await chatView?.update(); } catch (er) { toast(errMsg(er)); }
+  } }, icon("trash")));
+  return el("div", { class: "chat-line" + (m.mine ? " mine" : "") }, b, tools);
 }
 
 const mediaCache = new Map(); // attachment id -> object URL (this session only)
