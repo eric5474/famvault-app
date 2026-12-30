@@ -9,9 +9,9 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.2)
+## Android app (test version 0.1.3)
 
-**Download:** [FamVault-android-0.1.2.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.2.apk)
+**Download:** [FamVault-android-0.1.3.apk](https://github.com/eric5474/famvault-app/raw/main/android/FamVault-android-0.1.3.apk)
 (7 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
