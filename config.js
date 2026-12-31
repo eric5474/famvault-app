@@ -7,4 +7,7 @@ export default {
   googleApiKey: "AIzaSyAsv5v3iq_zKRxQ5WV5_hiYlEwxO-qSVbA",       // API key (restricted to the Google Picker API and your web address)
   googleAppId: "1039058397041",        // Google Cloud project number (digits only), used by the file picker
   microsoftClientId: "",  // Application (client) ID from Microsoft Entra app registrations
+  // CredSafe Cloud (worker/ on Cloudflare): email sign-up / log in and optional sync. The Android app and the
+  // GitHub Pages copy call it here; the copy served by the Worker itself would also find it at "api".
+  credsafeApi: "https://credsafe.e54740040.workers.dev/api",
 };

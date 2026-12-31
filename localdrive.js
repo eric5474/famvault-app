@@ -23,6 +23,9 @@ export class LocalDrive {
     return { email: me.email, name: me.name };
   }
 
+  /** Use a real email for this device's account (signed up with email, vaults kept on the phone). */
+  async setIdentity(email, name = "") { await this.store.set("ld:identity", { email: String(email).trim().toLowerCase(), name }); }
+
   async findAppData(name) {
     for (const k of await this.store.keys("ld:file:")) {
       const f = await this.store.get(k);

@@ -6,14 +6,15 @@ no passwords or personal data.
 
 ## Use it in a browser (computer, iPhone, Android)
 
-Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
+Open **https://credsafe.e54740040.workers.dev** (or https://eric5474.github.io/famvault-app/) and tap
+**Sign up with email** — or **Log in** if you already have an account. Google Drive and OneDrive work too.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
 ## Android app
 
-Test version 0.1.12.
+Test version 0.2.0.
 
-**Download:** [CredSafe-android-0.1.12.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.12.apk)
+**Download:** [CredSafe-android-0.2.0.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.2.0.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -32,7 +33,17 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`1f6b88a0e34c6e622fbd8321268f9ef3b07dab6aaeb48c69b74452e32d5641e6`
+`ee37fd5648ab3a25f2e3f4d991c3a548aeae34116db4325297f466907416720e`
+
+## Your account and where your passwords live
+
+- **Sign up with email** once. Later — on a new phone, after reinstalling, or on a computer — tap **Log in**
+  with the same email, your **Secret Key** (Emergency Kit) and **master password**. Don't sign up again.
+- By default your vaults stay **on your phone**, encrypted, and the Android app keeps a backup file in
+  **Downloads/CredSafe** automatically. Logging in on a new phone asks for that file.
+- **Settings → Storage** moves them to **CredSafe Cloud** (synced on all your devices, needed for sharing
+  with family) or to your own **Google Drive / OneDrive**. Nothing readable ever leaves your devices: the
+  server only stores encrypted data and a check value for logging in, never your password.
 
 ## Backup on your phone
 

@@ -323,3 +323,8 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 .fam-toggle { flex: 1 1 100%; align-items: center; gap: 8px; font-size: 14px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--accent-soft); font-size: 14px; }
 .chip .avatar { width: 24px; height: 24px; font-size: 12px; }
+/* email sign-up */
+.btn.big { padding: 14px 18px; font-size: 16px; }
+.storage-opt { align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.storage-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.storage-opt input { margin-top: 3px; }

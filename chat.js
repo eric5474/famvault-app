@@ -47,17 +47,17 @@ export class Chat {
    */
   constructor(fv, hooks) { this.fv = fv; this.h = hooks; this.listeners = new Set(); this.locks = new Map(); }
 
-  get #drive() { return this.h.driveFor("google"); }
+  get #drive() { return this.h.driveFor(this.fv.provider === "credsafe" ? "credsafe" : "google"); }
   get #state() { return (this.fv.data.chat ||= { mailbox: null, drops: {} }); }
   get #store() { return this.fv.store; }
   get me() { return this.fv.me; }
 
   /** Chat works between Google Drive accounts (OneDrive coming later). */
-  get available() { return this.fv.provider === "google" && !!this.#drive.apiKey; }
+  get available() { return (this.fv.provider === "google" && !!this.#drive.apiKey) || this.fv.provider === "credsafe"; }
   get mailboxId() { return this.#state.mailbox?.fileId || null; }
-  canChat(c) { return !!(c && !c.removed && c.mailbox); }
+  canChat(c) { return !!(c && !c.removed && c.mailbox && (c.provider || "google") === (this.fv.provider || "google")); }
   whyNot(c) {
-    if (!this.available) return this.fv.provider === "local" ? "Chat needs your CredSafe in Google Drive: Settings → Back up & sync." : "Chat works with Google accounts for now.";
+    if (!this.available) return this.fv.provider === "local" ? "Chat needs your CredSafe in Google Drive: Settings → Back up & sync." : "Chat works between people who both use Google, or both use CredSafe Cloud.";
     if (!c?.mailbox) return `${c?.name || "They"} need${c ? "s" : ""} the latest CredSafe and to send you their card again (Family → Share my card).`;
     return null;
   }

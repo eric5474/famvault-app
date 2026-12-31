@@ -3,6 +3,7 @@
 import * as C from "./crypto.js";
 import { FamVault, FamVaultError, PROVIDERS, STORAGE_NAME, CLOUD } from "./core.js";
 import { LocalDrive } from "./localdrive.js";
+import { CloudDrive, storageSession } from "./clouddrive.js";
 import { GoogleDrive } from "./drive.js";
 import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
@@ -15,11 +16,32 @@ import config from "./config.js";
 const $app = document.getElementById("app");
 const auth = createAuth(config);
 const store = new IdbStore();
+const ANDROID_APK_URL = config.credsafeApi ? new URL("../downloads/CredSafe-android.apk", config.credsafeApi.replace(/\/$/, "") + "/").href.replace("/api/../", "/") : "https://github.com/eric5474/famvault-app#android-app";
+// CredSafe Cloud (the app's own server on Cloudflare): on when config names its API, or when the app is served by it
+const cloud = new CloudDrive({ api: config.credsafeApi || "api", session: storageSession() });
+const cloudAuth = { provider: "credsafe", hasToken: () => cloud.hasSession(), async signIn() { if (!cloud.hasSession()) throw new Error("Unlock CredSafe to sign in to CredSafe Cloud again"); }, async getToken() { return ""; }, signOut: () => cloud.signOut() };
+{ const of = auth.of; auth.of = (p) => (p === "credsafe" ? cloudAuth : of(p)); }
+let cloudReady = null;
+function detectCloud() {
+  if (cloudReady) return cloudReady;
+  if (config.mode === "mock" && !config.credsafeApi) return (cloudReady = Promise.resolve(false));
+  cloudReady = (async () => {
+    try {
+      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2500);
+      const r = await fetch(new URL((config.credsafeApi || "api").replace(/\/$/, "") + "/health", location.href), { signal: ctl.signal });
+      const ok = r.ok && (await r.json()).app === "CredSafe Cloud";
+      if (ok && !auth.enabled.includes("credsafe")) auth.enabled.unshift("credsafe");
+      return ok;
+    } catch { return false; }
+  })();
+  return cloudReady;
+}
 const fv = new FamVault({
   drives: {
     local: new LocalDrive({ store }),
     google: new GoogleDrive({ base: config.driveBase || "https://www.googleapis.com", getToken: () => auth.google.getToken(), apiKey: config.googleApiKey || (config.mode === "mock" ? "mock-key" : "") }),
     microsoft: new OneDrive({ base: config.graphBase || "https://graph.microsoft.com", getToken: (o) => auth.microsoft.getToken(o) }),
+    credsafe: cloud,
   },
   store,
 });
@@ -103,7 +125,9 @@ const brand = () => el("div", { class: "brand" }, logoMark(), el("span", {}, "Cr
 function providerMark(p) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", "pmark");
-  s.innerHTML = p === "local"
+  s.innerHTML = p === "credsafe"
+    ? '<rect x="1" y="1" width="22" height="22" rx="6" fill="#5B3FF0"/><g transform="translate(4.2 3.8) scale(.156)"><path fill="#fff" fill-rule="evenodd" d="M50 6 L86 18 V46 C86 70 70 86 50 94 C30 86 14 70 14 46 V18 Z M44.3 49.2 L39 72 H61 L55.7 49.2 A10 10 0 1 0 44.3 49.2 Z"/></g>'
+    : p === "local"
     ? '<rect x="6" y="2" width="12" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="18" r="1.1" fill="currentColor"/>'
     : p === "microsoft"
     ? '<rect x="2" y="2" width="9.5" height="9.5" fill="#F25022"/><rect x="12.5" y="2" width="9.5" height="9.5" fill="#7FBA00"/><rect x="2" y="12.5" width="9.5" height="9.5" fill="#00A4EF"/><rect x="12.5" y="12.5" width="9.5" height="9.5" fill="#FFB900"/>'
@@ -277,6 +301,7 @@ async function boot() {
     return false;
   });
   if (!window.isSecureContext) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "Open CredSafe over HTTPS (or on localhost). Browsers block the encryption features on insecure pages."));
+  await detectCloud();
   if (!auth.enabled.length) return authShell(el("div", { class: "error", style: "margin-top:18px" }, "This copy of CredSafe isn't configured yet: add a Google and/or Microsoft client ID to config.js (see README)."));
   const dev = await fv.deviceInfo();
   if (dev.secretKey && await fv.localAccount()) return renderUnlock(); // works offline; storage connects after unlock
@@ -308,7 +333,13 @@ function renderWelcome() {
   authShell(
     inviter ? el("div", { class: "invite-banner" }, avatar(inviter), el("div", {}, el("b", {}, `${inviter} invited you`), el("div", { class: "small" }, "Sign up below. You'll be added to each other's family contacts."))) : null,
     el("h1", {}, "Your family's passwords"),
-    el("p", { class: "lead" }, "Sign up or sign in with the email you already use. Your vault is encrypted on your devices and kept in that account's own cloud storage — nobody else, not Google, Microsoft or us, can read it."),
+    el("p", { class: "lead" }, auth.enabled.includes("credsafe")
+      ? "Sign up with your email. Your passwords are encrypted on your phone — nobody else, not even us, can read them. Keep them on your phone, or sync them through CredSafe Cloud or your own Google Drive."
+      : "Sign up or sign in with the email you already use. Your vault is encrypted on your devices and kept in that account's own cloud storage — nobody else, not Google, Microsoft or us, can read it."),
+    auth.enabled.includes("credsafe") ? el("div", { class: "stack" },
+      el("button", { type: "button", class: "btn primary block big", onclick: () => renderCloudStart("signup") }, "Sign up with email"),
+      el("button", { type: "button", class: "btn block big", onclick: () => renderCloudStart("signin") }, "Log in"),
+      el("div", { class: "or-line" }, el("span", {}, "or use your own cloud storage"))) : null,
     el("div", { class: "stack" },
       button("google", "Gmail or Google account · stored in Google Drive"),
       button("microsoft", "Outlook, Hotmail, Live or work account · stored in OneDrive")),
@@ -317,6 +348,7 @@ function renderWelcome() {
     el("button", { type: "button", class: "btn block provider local", onclick: () => go("local") }, providerMark("local"),
       el("span", { class: "grow" }, el("span", { class: "pt" }, "Start without an account"), el("span", { class: "ps" }, "Kept on this device only · connect Google or Microsoft later to back up and sync"))),
     el("button", { type: "button", class: "btn ghost sm block", style: "margin-top:10px", onclick: () => restoreFromFile() }, icon("import"), "Restore from a backup file"),
+    !native.available ? el("a", { class: "btn ghost sm block", href: ANDROID_APK_URL, target: "_blank", rel: "noopener" }, "Get the Android app") : null,
     el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. CredSafe only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
 }
 
@@ -338,6 +370,176 @@ async function afterConnect(provider) {
 
 const signedInAs = (who) => el("div", { class: "signed-in" }, providerMark(who.provider), el("div", { class: "grow" }, el("div", { class: "small muted" }, `Signed in to ${PROVIDERS[who.provider]}`), el("b", {}, who.email)),
   el("button", { class: "btn ghost sm", type: "button", onclick: () => { auth.of(who.provider).signOut(); fv.who = null; fv.provider = null; renderWelcome(); } }, "Change"));
+
+// ---------------- sign up / log in with email (CredSafe Cloud sign-in) ----------------
+function renderCloudStart(mode = "signup") {
+  const err = el("div", { class: "error hidden" });
+  const email = el("input", { type: "email", required: true, autocomplete: "email", placeholder: "you@example.com" });
+  const back = el("button", { type: "button", class: "btn ghost sm block", onclick: () => renderWelcome() }, "Back");
+  if (mode === "signup") {
+    const name = el("input", { type: "text", required: true, autocomplete: "name" });
+    const form = el("form", { class: "stack" }, lab("Email", email), lab("Your name", name), err, el("button", { type: "submit", class: "btn primary block" }, "Continue"));
+    formHandler(form, err, async () => {
+      const c = await cloud.config().catch(() => null);
+      if (!c) throw new Error("Can't reach CredSafe Cloud. Check your internet connection.");
+      if (c.signups !== "open") throw new Error("New sign-ups are closed. Ask the person who runs this CredSafe.");
+      renderEmailCreate({ email: email.value.trim().toLowerCase(), name: name.value.trim() });
+    });
+    return authShell(el("h1", {}, "Sign up"),
+      el("p", { class: "lead" }, "Your email is how you log in again later — on a new phone, after reinstalling, or on a computer."),
+      form, el("div", { class: "spacer" }), el("button", { type: "button", class: "btn ghost sm block", onclick: () => renderCloudStart("signin") }, "I already have an account — log in"), back);
+  }
+  const sk = el("input", { type: "text", required: true, class: "mono", placeholder: "FV1-XXXXX-XXXXX-…", autocomplete: "off", spellcheck: "false" });
+  const pw = passwordField({ required: true });
+  const form = el("form", { class: "stack" }, lab("Email", email), lab("Secret Key (from your Emergency Kit)", sk), lab("Master password", pw.node), err,
+    el("button", { type: "submit", class: "btn primary block" }, "Log in"));
+  formHandler(form, err, async () => {
+    const secrets = { password: pw.input.value, secretKey: sk.value.trim().toUpperCase() };
+    const r = await fv.signInCloud({ email: email.value, ...secrets });
+    if (r?.storage) return renderFindVault(r, secrets);
+    startMain();
+  });
+  authShell(el("h1", {}, "Log in"), el("p", { class: "lead" }, "Log in with your email, the Secret Key from your Emergency Kit, and your master password."), form,
+    el("div", { class: "spacer" }), el("button", { type: "button", class: "btn ghost sm block", onclick: () => {
+      if (!email.value.trim()) { err.textContent = "Enter your email first"; return err.classList.remove("hidden"); }
+      renderRecoverStart({ email: email.value.trim() });
+    } }, "Forgot your password or lost your Emergency Kit?"), el("button", { type: "button", class: "btn ghost sm block", onclick: () => renderCloudStart("signup") }, "New here? Sign up"), back);
+}
+
+/** Sign-up, step 2: master password, and where to keep the vaults (on the phone by default). */
+function renderEmailCreate({ email, name }) {
+  const p = newPasswordFields(); const err = el("div", { class: "error hidden" });
+  const opt = (value, title, sub, checked) => el("label", { class: "check storage-opt" }, el("input", { type: "radio", name: "storage", value, checked }),
+    el("div", {}, el("b", {}, title), el("div", { class: "small muted" }, sub)));
+  const where = el("div", { class: "stack" },
+    opt("phone", "On this phone", native.can("backupWrite") ? "Encrypted on the phone, with an automatic backup file in Downloads/CredSafe." : "Encrypted on this device. Download a backup file from Settings now and then.", true),
+    opt("cloud", "CredSafe Cloud", "Encrypted and synced, so it's on all your devices and you can share vaults with family.", false));
+  const form = el("form", { class: "stack" }, ...p.nodes,
+    el("div", { class: "field" }, el("span", {}, "Where to keep your vaults"), where,
+      el("div", { class: "small faint" }, "Prefer your own Google Drive or OneDrive? Switch any time in Settings → Storage.")),
+    el("div", { class: "note small" }, "Nobody can reset this password for you. You'll get an Emergency Kit, and you can choose family members who can help you back in."),
+    err, el("button", { type: "submit", class: "btn primary block" }, "Create my account"));
+  formHandler(form, err, async () => {
+    p.check();
+    const storage = where.querySelector("input:checked").value;
+    cloud.signOut();
+    try {
+      if (storage === "cloud") { cloud.setPending({ email, name }); await fv.connect("credsafe"); }
+      else { await fv.drives.local.setIdentity(email, name); await fv.connect("local"); }
+      const { secretKey } = await fv.createAccount({ name, password: p.a.input.value, withCloud: true });
+      renderEmergencyKit(secretKey, startMain);
+    } catch (e) {
+      fv.provider = null; fv.who = null;
+      if (e.code === "exists") {
+        err.replaceChildren(el("div", {}, `${email} already has an account. `), el("button", { type: "button", class: "btn sm", onclick: () => renderCloudStart("signin") }, "Log in instead"));
+        return err.classList.remove("hidden");
+      }
+      throw e;
+    }
+  });
+  authShell(el("h1", {}, "Create your CredSafe"),
+    el("div", { class: "signed-in" }, providerMark("credsafe"), el("div", { class: "grow" }, el("div", { class: "small muted" }, `Signing up as ${name}`), el("b", {}, email)),
+      el("button", { class: "btn ghost sm", type: "button", onclick: () => renderCloudStart("signup") }, "Change")),
+    form);
+}
+
+/** After logging in: the vaults are on a phone (restore the backup file) or in Google Drive / OneDrive. */
+function renderFindVault({ storage, storageEmail, email }, secrets) {
+  const err = el("div", { class: "error hidden" });
+  if (storage === "phone") {
+    const pick = el("button", { type: "button", class: "btn primary block", onclick: async () => {
+      err.classList.add("hidden");
+      const input = el("input", { type: "file", accept: ".json,application/json,application/octet-stream,text/plain" });
+      const file = await new Promise((resolve) => { input.onchange = () => resolve(input.files[0] || null); input.click(); });
+      if (!file) return;
+      try {
+        await fv.restoreBackup(await file.text(), secrets);
+        await startMain(); toast(`Restored ${fv.items.length} item${fv.items.length === 1 ? "" : "s"}`);
+      } catch (e) { err.textContent = errMsg(e); err.classList.remove("hidden"); }
+    } }, icon("import"), "Choose the backup file");
+    return authShell(el("h1", {}, "Your vault is on your phone"),
+      el("p", { class: "lead" }, `You're logged in as ${email}. This account keeps its vaults on the phone, not on our server — so bring them back from the phone's backup file.`),
+      el("div", { class: "note small" }, native.can("backupWrite") ? "Look in Downloads → CredSafe for CredSafe-backup.json." : "Use the backup file from your phone (Downloads → CredSafe) or one you downloaded from Settings."),
+      err, pick, el("div", { class: "spacer" }), el("button", { type: "button", class: "btn ghost sm block", onclick: () => { cloud.signOut(); renderWelcome(); } }, "Back"));
+  }
+  const p = storage === "microsoft" ? "microsoft" : "google";
+  return authShell(el("h1", {}, `Your vault is in ${STORAGE_NAME[p]}`),
+    el("p", { class: "lead" }, `You're logged in as ${email}. This account keeps its vaults in ${STORAGE_NAME[p]}${storageEmail ? ` (${storageEmail})` : ""}. Continue with that account to open them.`),
+    err, el("button", { type: "button", class: `btn block provider ${p}`, onclick: async () => {
+      err.classList.add("hidden");
+      try {
+        await signInTo(p);
+        await fv.connect(p);
+        await fv.unlock(secrets);
+        startMain();
+      } catch (e) { err.textContent = errMsg(e); err.classList.remove("hidden"); }
+    } }, providerMark(p), el("span", { class: "grow" }, el("span", { class: "pt" }, `Continue with ${PROVIDERS[p]}`), storageEmail ? el("span", { class: "ps" }, storageEmail) : null)),
+    el("div", { class: "spacer" }), el("button", { type: "button", class: "btn ghost sm block", onclick: () => { cloud.signOut(); renderWelcome(); } }, "Back"));
+}
+
+/** Settings: where the vaults are kept, and switching. */
+function storageCard() {
+  const h = home();
+  const label = h === "local" ? "On this phone" : STORAGE_NAME[h];
+  const card = el("div", { class: "card stack" }, el("div", { class: "row", style: "gap:8px" }, providerMark(h), el("b", { class: "grow" }, "Storage")),
+    el("div", { class: "small" }, "Your vaults are kept: ", el("b", {}, label), h === "local" ? "" : ` (${fv.me.email})`),
+    fv.cloudEmail ? el("div", { class: "small muted" }, `You log in with ${fv.cloudEmail}.`) : null);
+  if (h === "local") {
+    card.append(el("div", { class: "small muted" }, "Only on this device. Move them to CredSafe Cloud or your own Google Drive / OneDrive to have them on all your devices and share vaults with family — everything comes along, same password and Secret Key."),
+      el("div", { class: "row", style: "flex-wrap:wrap" }, ...CLOUD.filter((p) => auth.enabled.includes(p)).map((p) =>
+        el("button", { class: "btn sm" + (p === "credsafe" ? " primary" : ""), onclick: () => moveToCloudDialog(p) }, providerMark(p), `Move to ${STORAGE_NAME[p]}`))));
+  } else card.append(el("div", { class: "small muted" }, `Synced through ${STORAGE_NAME[h]}: encrypted on your devices first, so ${h === "credsafe" ? "the server" : PROVIDERS[h]} only ever stores scrambled data.`));
+  return card;
+}
+
+// ---------------- developer admin (CredSafe Cloud): accounts only, never their contents ----------------
+let adminState = null;
+async function loadAdminState() {
+  try { adminState = { me: await cloud.me() }; } catch { adminState = { me: null }; }
+  return adminState;
+}
+function developerCard() {
+  const card = el("div", { class: "card stack" });
+  (async () => {
+    const st = adminState || await loadAdminState();
+    const me = st.me;
+    if (!me) return card.remove();
+    if (me.admin) {
+      card.append(el("b", {}, "Developer admin"), el("div", { class: "small muted" }, "Manage CredSafe Cloud accounts: who's signed up, block or delete accounts, open or close sign-ups. You can't see anyone's passwords — they're encrypted on their devices."),
+        el("div", {}, el("button", { class: "btn sm primary", onclick: () => go("admin") }, "Open admin")));
+    } else if (me.adminWhy === "fp_not_set" || me.adminWhy === "fp_mismatch") {
+      card.append(el("b", {}, "Developer admin"), el("div", { class: "small muted" }, "To switch admin on for this account, set ADMIN_ACCOUNT_FP in the Cloudflare Worker's settings to this key fingerprint:"),
+        el("div", { class: "secret-key" }, me.fingerprint));
+    } else card.remove();
+  })();
+  return card;
+}
+function adminPage() {
+  const page = el("div", { class: "page-inner stack" }, el("h2", {}, "Developer admin"),
+    el("p", { class: "small muted", style: "margin:0" }, "CredSafe Cloud accounts. Vaults are end-to-end encrypted: this page shows accounts and storage used, never anything inside them."));
+  const body = el("div", { class: "stack" }, el("div", { class: "small muted" }, "Loading…"));
+  page.append(body);
+  (async () => {
+    let data;
+    try { data = await cloud.adminUsers(); } catch (e) { return body.replaceChildren(el("div", { class: "error" }, errMsg(e))); }
+    const mb = (b) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(1)} MB`);
+    const signups = el("input", { type: "checkbox", checked: data.signups === "open", onchange: async (e) => { try { await cloud.adminSettings({ signups: e.target.checked ? "open" : "closed" }); toast(e.target.checked ? "Sign-ups open" : "Sign-ups closed"); } catch (er) { toast(errMsg(er)); e.target.checked = !e.target.checked; } } });
+    const rows = data.users.map((u) => el("div", { class: "card member admin-user" }, avatar(u.name || u.email),
+      el("div", { class: "grow" }, el("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, el("b", {}, u.name || "(no name)"), u.status === "blocked" ? el("span", { class: "pill danger" }, "blocked") : null, u.email === fv.me.email ? el("span", { class: "pill accent" }, "you") : null),
+        el("div", { class: "small muted" }, u.email),
+        el("div", { class: "small faint" }, `Joined ${fmtDate(u.created_at)} · last sign-in ${u.last_login ? fmtDate(u.last_login) : "—"} · ${u.files} files, ${mb(u.bytes)} · ${u.sessions} device${u.sessions === 1 ? "" : "s"} signed in`)),
+      u.email === fv.me.email ? null : el("div", { class: "row", style: "flex-wrap:wrap" },
+        el("button", { class: "btn sm", onclick: async () => { try { await cloud.adminSetStatus(u.id, u.status === "blocked" ? "active" : "blocked"); toast(u.status === "blocked" ? "Unblocked" : "Blocked"); render(); } catch (e) { toast(errMsg(e)); } } }, u.status === "blocked" ? "Unblock" : "Block"),
+        el("button", { class: "btn sm danger", onclick: async () => {
+          if (await confirmDialog(`Delete ${u.email}?`, "Deletes the account and all of its encrypted files from CredSafe Cloud. Vaults they shared with others disappear for those people too. This can't be undone.", "Delete account")) {
+            try { await cloud.adminDelete(u.id); toast("Account deleted"); render(); } catch (e) { toast(errMsg(e)); }
+          }
+        } }, "Delete"))));
+    body.replaceChildren(el("label", { class: "check card" }, signups, el("div", {}, el("b", {}, "Allow new sign-ups"), el("div", { class: "small muted" }, "When off, nobody new can create a CredSafe Cloud account. Existing accounts keep working."))),
+      el("div", { class: "section-title" }, `Accounts (${data.users.length})`), ...rows);
+  })();
+  return page;
+}
 
 function renderCreate(who) {
   const name = el("input", { type: "text", required: true, autocomplete: "name", value: who.name && who.name !== who.email ? who.name : "" });
@@ -400,6 +602,7 @@ async function renderUnlock() {
     el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(provider), provider === "local" ? "On this device only" : dev.email))),
     el("div", { class: "spacer" }), bioBox, form, el("div", { class: "spacer" }),
     el("button", { class: "btn ghost sm block", onclick: async () => {
+      if (provider === "credsafe") return renderRecoverStart({ email: dev.email });
       if (!auth.of(provider).hasToken()) { try { await auth.of(provider).signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
       try { await fv.connect(provider); renderRecoverStart(); } catch (e) { toast(errMsg(e)); }
     } }, "Forgot your password?"));
@@ -441,9 +644,9 @@ function renderEmergencyKit(secretKey, next) {
 }
 
 // ---------------- recovery (person who forgot) ----------------
-async function renderRecoverStart() {
+async function renderRecoverStart({ email } = {}) {
   let session;
-  try { session = await fv.startRecovery(); }
+  try { session = await fv.startRecovery(email ? { email } : {}); }
   catch (e) { return authShell(el("h1", {}, "Can't recover"), el("div", { class: "error" }, errMsg(e)), el("div", { class: "spacer" }), el("button", { class: "btn block", onclick: boot }, "Back")); }
   const progress = el("div", { class: "pill accent" });
   let need = session.threshold;
@@ -535,7 +738,8 @@ async function syncNow({ quiet = false, full = false } = {}) {
     if (r.conflicts) toast(`${r.conflicts} item${r.conflicts > 1 ? "s were" : " was"} edited on two devices — kept both as "conflict copy"`);
     else if (!quiet) toast(r.ok ? "Synced" : r.errors[0]);
   } catch (e) {
-    state.sync.error = e instanceof AuthNeeded ? "reconnect:" + e.provider + (e.shared ? ":shared" : "") : navigator.onLine === false ? "offline" : errMsg(e);
+    state.sync.error = e instanceof AuthNeeded ? "reconnect:" + e.provider + (e.shared ? ":shared" : "")
+      : home() === "credsafe" && e.status === 401 ? "reconnect:credsafe" : navigator.onLine === false || e.status === 0 ? "offline" : errMsg(e);
   } finally { state.sync.busy = false; }
   if (state.sync.changed) phoneBackupSoon();
   if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing && state.view !== "chats") render(); else updateSyncChip();
@@ -557,12 +761,13 @@ function syncChip() {
     return el("button", { class: "sync-chip pill", id: "sync-chip", title: "Back up & sync", onclick: () => go("settings") }, providerMark("local"), "On this device only");
   }
   if (s.busy) text = "Syncing…";
-  else if (re) { text = `Reconnect ${STORAGE_NAME[re[1]]}`; cls = "warn"; }
+  else if (re) { text = re[1] === "credsafe" ? "Sign in again" : `Reconnect ${STORAGE_NAME[re[1]]}`; cls = "warn"; }
   else if (s.error === "offline") { text = pending ? `Offline · ${pending} change${pending > 1 ? "s" : ""} saved here` : "Offline"; cls = "warn"; }
   else if (s.error) { text = "Sync problem"; cls = "danger"; }
   else if (pending) { text = `${pending} change${pending > 1 ? "s" : ""} to sync`; cls = "warn"; }
   else text = Date.now() - s.at < 30000 ? "Live · up to date" : `Synced ${ago(s.at)}`;
   return el("button", { class: `sync-chip pill ${cls}`, id: "sync-chip", title: s.error && !re && s.error !== "offline" ? s.error : "Sync now", onclick: async () => {
+    if (re && re[1] === "credsafe") return lockApp("Unlock to sign in to CredSafe Cloud again");
     if (re) {
       try { if (re[2] === "shared") await auth.microsoft.allowShared(); else await auth.of(re[1]).signIn({ hint: fv.links[re[1]], email: fv.links[re[1]] }); state.sync.error = null; }
       catch (e) { return toast(errMsg(e)); }
@@ -591,7 +796,7 @@ function render() {
   shell.append(sidebar());
   if (state.view === "items") shell.append(listPane(), detailPane());
   else if (state.view === "chats") shell.append(chatPage());
-  else shell.append(el("div", { class: "page" }, ({ generator: generatorPage, family: familyPage, settings: settingsPage, watchtower: watchtowerPage, vaults: vaultsPage })[state.view]()));
+  else shell.append(el("div", { class: "page" }, ({ generator: generatorPage, family: familyPage, settings: settingsPage, watchtower: watchtowerPage, vaults: vaultsPage, admin: adminPage })[state.view]()));
   shell.append(tabbar());
   const searching = document.activeElement?.type === "search";
   $app.replaceChildren(shell);
@@ -1393,7 +1598,7 @@ async function importDialog(sourceKey = null) {
         ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a CredSafe phone app. On iPhone that app isn't built yet, so use an export file below."
         : /Android/.test(navigator.userAgent)
           ? el("span", {}, "You're using CredSafe in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the CredSafe Android app: ",
-              el("a", { href: "https://github.com/eric5474/famvault-app#android-app", target: "_blank", rel: "noopener" }, "download page"), ".")
+              el("a", { href: ANDROID_APK_URL, target: "_blank", rel: "noopener" }, "download it here"), ".")
           : "Importing straight from another password app (no file) works in the CredSafe Android app. On a computer, use an export file below.") : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),
@@ -1697,8 +1902,9 @@ function settingsPage() {
         el("button", { class: "btn sm", onclick: async () => { if (await bioGuard()) download("CredSafe-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)); } }, "Download Emergency Kit"),
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
-    home() === "local" ? backupCard() : null,
+    storageCard(),
     phoneBackupCard(),
+    fv.cloudEmail ? developerCard() : null,
     linkedSignInsCard(),
     el("div", { class: "card stack" }, el("b", {}, "Security"), biometricSetting(), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
@@ -1766,7 +1972,7 @@ async function choosePhoneBackup() {
 }
 function phoneBackupCard() {
   const card = el("div", { class: "card stack" }, el("div", { class: "row", style: "gap:8px" }, icon("save"), el("b", { class: "grow" }, "Backup on this phone")));
-  const restoreHint = el("div", { class: "small muted" }, "If CredSafe is removed or the phone is reset, reinstall it and tap \"Restore from a backup file\" on the first screen. You'll need your Emergency Kit (Secret Key) and master password.");
+  const restoreHint = el("div", { class: "small muted" }, fv.cloudEmail ? "If CredSafe is removed or the phone is reset, reinstall it, tap Log in, and choose this file. You'll need your Emergency Kit (Secret Key) and master password." : "If CredSafe is removed or the phone is reset, reinstall it and tap \"Restore from a backup file\" on the first screen. You'll need your Emergency Kit (Secret Key) and master password.");
   if (native.can("backupWrite")) {
     const info = native.sync("backupInfo") || {};
     const st = pbState();
@@ -1810,7 +2016,7 @@ async function restoreFromFile() {
     } }]);
   if (!ok) return;
   await startMain();
-  toast(`Restored ${fv.items.length} items`);
+  toast(`Restored ${fv.items.length} item${fv.items.length === 1 ? "" : "s"}`);
   if (native.can("backupChoose") && !phoneBackupOn()) {
     setTimeout(async () => { if (await confirmDialog("Keep a backup on this phone?", "Choose where to keep the encrypted backup file (for example your old one in Downloads). CredSafe keeps it up to date.", "Choose file", false)) choosePhoneBackup(); }, 2500);
   }
@@ -1821,13 +2027,19 @@ function backupCard() {
     el("div", { class: "small muted" }, "Your vault is only on this device. Move it to Google Drive or OneDrive to back it up, use it on your other devices and share vaults with family. Everything you have comes along."),
     el("div", {}, el("button", { class: "btn sm primary", onclick: () => moveToCloudDialog() }, "Back up & sync…")));
 }
-async function moveToCloudDialog() {
-  const choice = await dialog("Back up & sync", el("div", { class: "stack" },
+async function moveToCloudDialog(preset) {
+  const choice = preset || await dialog("Back up & sync", el("div", { class: "stack" },
     el("p", { style: "margin:0" }, "Where should CredSafe keep your encrypted vault?"),
-    el("div", { class: "small muted" }, "Same master password and Secret Key afterwards. Google or Microsoft only ever store scrambled data.")),
+    el("div", { class: "small muted" }, "Same master password and Secret Key afterwards. Only scrambled data is ever stored there.")),
     [{ label: "Cancel" }, ...CLOUD.filter((p) => auth.enabled.includes(p)).map((p) => ({ label: STORAGE_NAME[p], cls: "primary", value: p }))]);
   if (!choice) return;
-  try { await signInTo(choice); } catch (e) { return toast(errMsg(e)); }
+  if (choice === "credsafe" && !fv.cloudEmail) {
+    const email = el("input", { type: "email", placeholder: "you@example.com", autocomplete: "email" });
+    const ok = await dialog("Your CredSafe Cloud account", el("div", { class: "stack" }, el("p", { style: "margin:0" }, "Which email should your CredSafe Cloud account use? You'll sign in with it, your master password and Secret Key."), lab("Email", email)),
+      [{ label: "Cancel", value: false }, { label: "Continue", cls: "primary", value: true }]);
+    if (!ok || !email.value.trim()) return;
+    cloud.setPending({ email: email.value, name: fv.me?.name });
+  } else try { await signInTo(choice); } catch (e) { return toast(errMsg(e)); }
   const pw = passwordField({ required: true });
   const done = await dialog(`Move to ${STORAGE_NAME[choice]}`, el("div", { class: "stack" },
     el("p", { style: "margin:0" }, "Enter your master password to move your vault."), lab("Master password", pw.node)),

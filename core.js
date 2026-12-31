@@ -29,10 +29,10 @@ export class FamVaultError extends Error {
   constructor(code, message, extra) { super(message); this.code = code; Object.assign(this, extra); }
 }
 
-export const PROVIDERS = { google: "Google", microsoft: "Microsoft", local: "this device" };
-export const STORAGE_NAME = { google: "Google Drive", microsoft: "OneDrive", local: "this device" };
+export const PROVIDERS = { google: "Google", microsoft: "Microsoft", credsafe: "CredSafe Cloud", local: "this device" };
+export const STORAGE_NAME = { google: "Google Drive", microsoft: "OneDrive", credsafe: "CredSafe Cloud", local: "this device" };
 /** Providers that store in the cloud (can sync between devices and share). "local" = this device only. */
-export const CLOUD = ["google", "microsoft"];
+export const CLOUD = ["google", "microsoft", "credsafe"];
 
 // ---------------- vault file helpers (pure) ----------------
 function membershipPayload(f) {
@@ -148,15 +148,22 @@ export class FamVault {
   }
 
   // ---------- account creation ----------
-  async createAccount({ name, password }) {
+  async createAccount({ name, password, withCloud = false }) {
     if (!this.who) await this.connect();
     if (await this.drive.findAppData(ACCOUNT_FILE)) throw new FamVaultError("exists", `This ${PROVIDERS[this.provider]} account already has a CredSafe account. Sign in instead.`);
     const email = this.who.email, provider = this.provider;
     const accountId = C.newId();
     const secretKey = C.generateSecretKey();
     const salt = C.newAccountSalt();
-    const { encKey } = await C.deriveAccountKeys({ password, secretKey, email, salt });
+    const { encKey, authKey } = await C.deriveAccountKeys({ password, secretKey, email, salt });
     const gen = await C.generateAccountKeys();
+    // CredSafe Cloud sign-in: the server account (it keeps only a check value of the auth key). Made when the
+    // vaults live on CredSafe Cloud, and also when someone signs up with email but keeps the vaults on the phone.
+    const reg = typeof this.drive.register === "function" ? this.drive : withCloud ? this.drives.credsafe : null;
+    if (reg && !reg.hasSession()) {
+      await reg.register({ email, name: String(name).trim().slice(0, 80), salt, iterations: C.KDF_ITERATIONS, authKey, publicKey: gen.publicKey, signPublicKey: gen.signPublicKey,
+        storage: provider === "credsafe" ? "cloud" : provider === "local" ? "phone" : provider });
+    }
     const sealedKeys = await C.sealBundle(encKey, gen.bundle, `keys:${accountId}`);
     const keys = await C.openBundle(encKey, sealedKeys, `keys:${accountId}`);
     const adkRaw = C.randomBytes(32);
@@ -172,6 +179,7 @@ export class FamVault {
 
     const t = nowMs();
     const data = { contacts: {}, sharedVaults: {}, personal: { vaultId, fileId: pv.id, provider }, links: { [provider]: { email, updatedAt: t } } };
+    if (reg) data.cloud = { email, updatedAt: t }; // this account signs in to CredSafe Cloud with this email
     const file = {
       format: ACCOUNT_FORMAT, ...me, provider, createdAt: t,
       kdf: { salt, iterations: C.KDF_ITERATIONS }, sealedKeys, keysUpdatedAt: t,
@@ -219,10 +227,18 @@ export class FamVault {
     const sk = secretKey || dev.secretKey;
     if (!sk) throw new FamVaultError("need_secret_key", "Enter your Secret Key from your Emergency Kit");
     const tryOpen = async (f) => {
-      const { encKey } = await C.deriveAccountKeys({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });
-      try { return { encKey, keys: await C.openBundle(encKey, f.sealedKeys, `keys:${f.accountId}`) }; } catch { return null; }
+      const { encKey, authKey } = await this.#derive({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });
+      try { return { encKey, authKey, keys: await C.openBundle(encKey, f.sealedKeys, `keys:${f.accountId}`) }; } catch { return null; }
     };
     let opened = await tryOpen(acc.file);
+    if (!opened && (acc.file.provider === "credsafe") && this.drives.credsafe) {
+      // the password was changed on another device, which signed this one out: sign in with the new one
+      try {
+        const pre = await this.drives.credsafe.prelogin(acc.file.email);
+        const d = await this.#derive({ password, secretKey: sk, email: acc.file.email, salt: pre.salt, iterations: pre.iterations });
+        await this.drives.credsafe.login(acc.file.email, d.authKey);
+      } catch { /* wrong password, or offline */ }
+    }
     if (!opened) {
       // the password may have been changed on another device: check the copy in Drive
       try {
@@ -234,13 +250,22 @@ export class FamVault {
       } catch { /* offline */ }
     }
     if (!opened) throw new FamVaultError("wrong_password", "Wrong master password or Secret Key");
-    const { encKey, keys } = opened;
+    const { encKey, keys, authKey } = opened;
+    if (this.provider === "credsafe" || acc.file.provider === "credsafe") {
+      const d = this.drives.credsafe;
+      if (d && !d.hasSession()) { try { await d.login(acc.file.email, authKey); } catch { /* offline: works from this device's copy, signs in next time */ } }
+    }
+    this._unlockSecrets = { password, secretKey: sk }; // only until the CredSafe Cloud check below is done
     const f = acc.file;
     this._acc = acc;
     await this.#saveAccount(acc);
     this.provider = f.provider || "google";
     await this.#setDevice({ email: f.email, provider: this.provider, secretKey: sk.trim().toUpperCase(), deviceId: dev.deviceId || C.newId() });
     await this.#openWithKeys(keys, encKey);
+    const secrets = this._unlockSecrets; this._unlockSecrets = null;
+    if (this.provider !== "credsafe" && this.data.cloud && this.drives.credsafe && !this.drives.credsafe.hasSession()) {
+      try { await this.#cloudLogin(this.data.cloud.email, secrets.password, secrets.secretKey); } catch { /* offline or changed elsewhere: next time */ }
+    }
     const bio = await this.store.get("bio");
     if (bio) await this.store.set("bio", { ...bio, passwordAt: nowMs() });
     return this.me;
@@ -331,6 +356,41 @@ export class FamVault {
     if (bio && bio.accountId === f.accountId) await this.store.set("bio", { ...bio, keysUpdatedAt: f.keysUpdatedAt || 0, passwordAt: nowMs() });
   }
 
+  // the 650,000-round key derivation is slow: reuse the last result when the same inputs come twice
+  #lastDerive = null;
+  async #derive(p) {
+    const k = JSON.stringify([p.password, p.secretKey, p.email, p.salt, p.iterations]);
+    if (this.#lastDerive?.k === k) return this.#lastDerive.v;
+    const v = await C.deriveAccountKeys(p);
+    this.#lastDerive = { k, v };
+    return v;
+  }
+
+  /** CredSafe Cloud on a new device: email + master password + Secret Key → server sign-in → unlock. */
+  async signInCloud({ email, password, secretKey }) {
+    const d = this.drives.credsafe;
+    if (!d) throw new FamVaultError("no_cloud", "CredSafe Cloud isn't set up in this app");
+    const e = String(email).trim().toLowerCase();
+    const sk = String(secretKey || "").trim().toUpperCase();
+    if (!sk) throw new FamVaultError("need_secret_key", "Enter your Secret Key from your Emergency Kit");
+    let r;
+    try { r = await this.#cloudLogin(e, password, sk); }
+    catch (err) { if (err.status === 401) throw new FamVaultError("wrong_password", "Wrong email, master password or Secret Key"); throw err; }
+    const storage = r.storage || "cloud";
+    // vaults kept on a phone or in Google Drive / OneDrive: the app takes it from here (restore file / sign in there)
+    if (storage !== "cloud") return { storage, storageEmail: r.storageEmail || null, email: e };
+    await this.connect("credsafe");
+    return this.unlock({ password, secretKey: sk });
+  }
+  async #cloudLogin(email, password, secretKey) {
+    const d = this.drives.credsafe;
+    const pre = await d.prelogin(email);
+    const derived = await this.#derive({ password, secretKey, email, salt: pre.salt, iterations: pre.iterations });
+    return d.login(email, derived.authKey);
+  }
+  /** The email this account signs in to CredSafe Cloud with (null if it doesn't). */
+  get cloudEmail() { return this.provider === "credsafe" ? this._acc?.file.email : this.data?.cloud?.email || null; }
+
   async #openWithKeys(keys, encKey) {
     const f = this._acc.file;
     const adk = await C.aesKeyFromRaw(await C.rsaUnwrap(keys.privateKey, f.wrappedDataKey));
@@ -384,6 +444,7 @@ export class FamVault {
       sharedVaults: FamVault.#mergeMaps(rd.sharedVaults, ld.sharedVaults),
       links: FamVault.#mergeMaps(rd.links, ld.links),
     };
+    if (rd.cloud || ld.cloud) md.cloud = [rd.cloud, ld.cloud].filter(Boolean).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
     if (rd.familyGroup || ld.familyGroup) md.familyGroup = { members: FamVault.#mergeMaps(rd.familyGroup?.members, ld.familyGroup?.members) };
     if (rd.chat || ld.chat) {
       const ms = [rd.chat?.mailbox, ld.chat?.mailbox].filter(Boolean).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -1083,8 +1144,12 @@ export class FamVault {
   }
 
   /** Forgot password (signed in to Google on this device): make one request code per helper. */
-  async startRecovery() {
-    const remote = await this.findRemoteAccount();
+  async startRecovery({ email } = {}) {
+    let remote;
+    if (email && this.drives.credsafe && (this.provider === "credsafe" || !this.provider)) {
+      remote = { fileId: null, version: null, file: await this.drives.credsafe.recoveryFile(email), partial: true };
+      this.provider = "credsafe";
+    } else remote = await this.findRemoteAccount();
     if (!remote) throw new FamVaultError("no_account", `No CredSafe account found in this ${STORAGE_NAME[this.provider || "google"]}`);
     const rec = remote.file.recovery;
     if (!rec) throw new FamVaultError("no_recovery", "Family recovery wasn't set up for this account");
@@ -1137,9 +1202,19 @@ export class FamVault {
     let keys;
     try { keys = await C.openBundle(await C.aesKeyFromRaw(rk), f.recovery.sealedKeys, `recovery:${f.accountId}`); }
     catch { throw new FamVaultError("bad_shares", "The helpers' answers didn't unlock the account"); }
+    if (s.remote.partial) {
+      // CredSafe Cloud: prove we hold the account's key to sign in, then fetch the whole account file
+      const d = this.drives.credsafe;
+      await d.loginWithKey(f.email, (t) => C.sign(keys.signKey, t));
+      await this.connect("credsafe");
+      const full = await this.findRemoteAccount();
+      s.remote = full;
+      Object.assign(f, clone(full.file));
+    }
     const secretKey = C.generateSecretKey();
     const salt = C.newAccountSalt();
-    const { encKey } = await C.deriveAccountKeys({ password: newPassword, secretKey, email: f.email, salt });
+    const { encKey, authKey } = await C.deriveAccountKeys({ password: newPassword, secretKey, email: f.email, salt });
+    if ((f.provider || this.provider) === "credsafe") await this.#cloudAuthUpdate(salt, authKey, keys);
     f.kdf = { salt, iterations: C.KDF_ITERATIONS };
     f.sealedKeys = await C.sealBundle(encKey, keys.bundle, `keys:${f.accountId}`);
     f.keysUpdatedAt = nowMs();
@@ -1173,6 +1248,14 @@ export class FamVault {
     try { await C.openBundle(old.encKey, f.sealedKeys, `keys:${f.accountId}`); }
     catch { throw new FamVaultError("wrong_password", "Wrong master password"); }
 
+    if (provider === "credsafe" && this.data.cloud && !drive.hasSession()) await this.#cloudLogin(this.data.cloud.email, password, sk);
+    if (typeof drive.register === "function" && !drive.hasSession()) {
+      // CredSafe Cloud: make the server account first (its sign-in check comes from the new key derivation below)
+      const s0 = C.newAccountSalt();
+      const d0 = await C.deriveAccountKeys({ password, secretKey: sk, email: who.email, salt: s0 });
+      await drive.register({ email: who.email, name: f.name, salt: s0, iterations: C.KDF_ITERATIONS, authKey: d0.authKey, publicKey: f.publicKey, signPublicKey: f.signPublicKey });
+      this._moveSalt = { salt: s0, encKey: d0.encKey, authKey: d0.authKey };
+    }
     await this.syncAll(); // everything saved into the local files first
     const local = this.drives.local;
     const prec = await this.#vaultRec(this.data.personal.vaultId);
@@ -1180,8 +1263,14 @@ export class FamVault {
     const pv = await drive.create({ name: PERSONAL_FILE, appData: true, content });
 
     const t = nowMs();
-    const salt = C.newAccountSalt();
-    const { encKey } = await C.deriveAccountKeys({ password, secretKey: sk, email: who.email, salt });
+    const ms = this._moveSalt; this._moveSalt = null;
+    const salt = ms?.salt || C.newAccountSalt();
+    const { encKey, authKey: newAuth } = ms || await C.deriveAccountKeys({ password, secretKey: sk, email: who.email, salt });
+    if (provider === "credsafe" && !ms) await this.#cloudAuthUpdate(salt, newAuth); // already had a sign-in: same check as the account now
+    if (this.data.cloud || provider === "credsafe") {
+      try { await this.drives.credsafe.setStorage(provider === "credsafe" ? "cloud" : provider, provider === "credsafe" ? null : who.email); } catch { /* told next time */ }
+      if (provider === "credsafe") this.data.cloud = { email: who.email, updatedAt: nowMs() };
+    }
     this.data.personal = { ...this.data.personal, fileId: pv.id, provider };
     this.data.links = { ...this.data.links, local: { removed: true, updatedAt: t }, [provider]: { email: who.email, updatedAt: t } };
     const nf = { ...f, email: who.email, provider, kdf: { salt, iterations: C.KDF_ITERATIONS },
@@ -1298,6 +1387,10 @@ export class FamVault {
   }
 
   // ---------- master password ----------
+  async #cloudAuthUpdate(salt, authKey, keys = this.keys) {
+    await this.drives.credsafe.updateAuth({ salt, iterations: C.KDF_ITERATIONS, authKey, sign: (t) => C.sign(keys.signKey, t), canonical: C.canonical });
+  }
+
   async changePassword({ oldPassword, newPassword }) {
     const f = this._acc.file;
     const sk = (await this.#device()).secretKey;
@@ -1305,7 +1398,16 @@ export class FamVault {
     try { await C.openBundle(old.encKey, f.sealedKeys, `keys:${f.accountId}`); }
     catch { throw new FamVaultError("wrong_password", "Current master password is wrong"); }
     const salt = C.newAccountSalt();
-    const { encKey } = await C.deriveAccountKeys({ password: newPassword, secretKey: sk, email: f.email, salt });
+    const { encKey, authKey } = await C.deriveAccountKeys({ password: newPassword, secretKey: sk, email: f.email, salt });
+    if (this.provider === "credsafe") await this.#cloudAuthUpdate(salt, authKey);
+    else if (this.data.cloud && this.drives.credsafe) {
+      // the CredSafe Cloud sign-in uses the new password too (needs the internet)
+      const d = this.drives.credsafe, ce = this.data.cloud.email;
+      if (!d.hasSession()) await this.#cloudLogin(ce, oldPassword, sk);
+      const cs = C.newAccountSalt();
+      const cd = await C.deriveAccountKeys({ password: newPassword, secretKey: sk, email: ce, salt: cs });
+      await this.#cloudAuthUpdate(cs, cd.authKey);
+    }
     f.kdf = { salt, iterations: C.KDF_ITERATIONS };
     f.sealedKeys = await C.sealBundle(encKey, this.keys.bundle, `keys:${f.accountId}`);
     f.keysUpdatedAt = nowMs();
