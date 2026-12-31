@@ -1255,7 +1255,7 @@ async function importDialog(sourceKey = null) {
         ? "Importing straight from Bitwarden, 1Password or Google (no file, passkeys included) needs a CredSafe phone app. On iPhone that app isn't built yet, so use an export file below."
         : /Android/.test(navigator.userAgent)
           ? el("span", {}, "You're using CredSafe in the browser. To import straight from the Bitwarden, 1Password or Google app (no file, passkeys included), install the CredSafe Android app: ",
-              el("a", { href: "https://github.com/eric5474/famvault-app#android-app-test-version-018", target: "_blank", rel: "noopener" }, "download page"), ".")
+              el("a", { href: "https://github.com/eric5474/famvault-app#android-app", target: "_blank", rel: "noopener" }, "download page"), ".")
           : "Importing straight from another password app (no file) works in the CredSafe Android app. On a computer, use an export file below.") : null,
       el("p", { style: "margin:0" }, native.canImportFromApps ? "Or use an export file:" : "Where are your passwords now?"), tiles(),
       h && h.direct && native.canImportFromApps ? el("div", { class: "card stack" }, el("b", {}, `Fastest: straight from the ${h.title} app, passkeys included`),

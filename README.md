@@ -9,7 +9,9 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.10)
+## Android app
+
+Test version 0.1.10.
 
 **Download:** [CredSafe-android-0.1.10.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.10.apk)
 (5 MB, Android 8 or newer)
