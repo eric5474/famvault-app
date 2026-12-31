@@ -12,9 +12,9 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app
 
-Test version 0.2.2.
+Test version 0.2.3.
 
-**Download:** [CredSafe-android-0.2.2.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.2.2.apk)
+**Download:** [CredSafe-android-0.2.3.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.2.3.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -33,7 +33,7 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`a5e21471f59358eef7e2b5d46fb26dee9bbd940428c64fb1e362e8af4a49a133`
+`04072c487a2025682b389218b78a00ba1e95cb76e3ebe6f84b54824df7e7a7d6`
 
 ## Your account and where your passwords live
 
