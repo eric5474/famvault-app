@@ -301,3 +301,14 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 .bio-btn svg { width: 22px; height: 22px; }
 .bio-setting { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .bio-setting > .row svg { width: 20px; height: 20px; flex: none; color: var(--accent); }
+/* Family vault */
+.vault-ico.fam { background: linear-gradient(135deg, #e0567f, #f08a4b); }
+.nav a.accent-link { color: #c9b8ff; font-weight: 600; }
+.share-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; margin: 4px 0 14px; border-radius: 12px; background: var(--accent-soft, rgba(91,63,240,.08)); }
+.share-row .btn svg { width: 16px; height: 16px; }
+.fam-card .vault-ico { width: 30px; height: 30px; border-radius: 8px; }
+.fam-card .vault-ico svg { width: 17px !important; height: 17px !important; }
+.pick-list { max-height: 46vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.pick-row { align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
+.pick-row:hover { background: var(--line); }
+.pick-row .favicon { width: 32px; height: 32px; font-size: 14px; flex: none; border-radius: 8px; }

@@ -9,9 +9,9 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.9)
+## Android app (test version 0.1.10)
 
-**Download:** [CredSafe-android-0.1.9.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.9.apk)
+**Download:** [CredSafe-android-0.1.10.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.10.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -31,7 +31,22 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`be273b97e7a99259e99548e82fb50506b9f5d8fb25569db30b4cc93a8890b4b2`
+`2f4b7fe1d412539d240c54086f68c79cd37323c02c1baba012e471f6d74fe926`
+
+## Sharing with the family
+
+Your **Personal** vault is private: only you can see it. The **Family** vault holds just the passwords
+you choose to share, like Wi-Fi, Netflix or the electricity account.
+
+- **Set it up once:** Family & recovery → **Set up Family vault**, and tick who's in it.
+- **Share one password:** open it and tap **Share with family**. It moves from Personal to Family.
+- **Share several:** open Personal and tap **Share some with family**, then tick them.
+- **Take one back:** open it in Family and tap **Make personal**. It's removed from everyone else's
+  CredSafe (they may already have seen it, so change the password if that matters).
+- **New family member:** after you verify them, CredSafe asks whether to add them to the Family vault.
+
+Everyone in the Family vault can see, add and edit its passwords. Only the person who set it up can
+add or remove people.
 
 ## Fingerprint and face unlock
 

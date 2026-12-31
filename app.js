@@ -592,6 +592,7 @@ function go(view, extra = {}) { Object.assign(state, { view, showDetail: false, 
 
 const CATS = [["login", "Logins", "key"], ["note", "Secure notes", "note"], ["card", "Credit cards", "card"]];
 function vaultIco(v) {
+  if (v.family) return el("span", { class: "vault-ico fam" }, icon("users"));
   return el("span", { class: "vault-ico", style: `background:${v.type === "personal" ? "var(--grad)" : `hsl(${hue(v.name)} 55% 45%)`}` }, v.type === "personal" ? icon("lock") : (v.name || "?").charAt(0).toUpperCase());
 }
 function filterTitle() {
@@ -613,6 +614,7 @@ function sidebar() {
     el("h4", {}, "Vaults"),
     ...fv.vaults.map((v) => link(v.name, vaultIco(v), isF(v.vaultId), () => go("items", { filter: v.vaultId, selected: null }),
       fv.items.filter((i) => i.vaultId === v.vaultId).length, v.status === "lost" || v.status === "error" ? el("span", { class: "dot danger", title: v.error || "" }) : null)),
+    ...(!fv.familyVault ? [el("a", { onclick: () => familyVaultSetup(), class: "accent-link" }, icon("users"), "Set up Family vault")] : []),
     el("a", { onclick: newVaultDialog, class: "faint" }, icon("plus"), "New shared vault"),
     el("a", { onclick: joinVaultDialog, class: "faint" }, icon("join"), "Open a shared vault"),
     el("h4", {}, "Tools"),
@@ -661,7 +663,7 @@ function listPane() {
   const head = el("div", { class: "list-head" }, vsel, search,
     v ? el("button", { class: "icon-btn", title: "Vault settings", onclick: () => vaultDialog(v.vaultId) }, icon("dots")) : null,
     el("button", { class: "btn primary sm", title: "New item", onclick: () => newItem() }, icon("plus")));
-  const banner = v && v.type === "shared" ? vaultBanner(v) : null;
+  const banner = v ? vaultBanner(v) : null;
   const chips = el("div", { class: "cat-chips" }, [["all", "All"], ["fav", "Favorites"], ...CATS.map(([k, label]) => ["cat:" + k, label])].map(([f, label]) =>
     el("button", { class: state.filter === f ? "on" : "", onclick: () => { state.filter = f; render(); } }, label)));
   fill();
@@ -673,6 +675,13 @@ function vaultBanner(v) {
     el("div", { class: "row", style: "margin-top:6px" }, el("button", { class: "btn sm", onclick: async () => { await fv.keepCopy(v.vaultId); toast("Saved a copy you own"); go("items", { filter: "all" }); } }, "Keep my copy"),
       el("button", { class: "btn sm", onclick: async () => { await fv.leaveVault(v.vaultId); go("items", { filter: "all" }); } }, "Remove")));
   if (v.status === "error") return el("div", { class: "error small banner" }, v.error || "Sync problem");
+  if (v.type === "personal") return el("div", { class: "note small banner row", style: "gap:8px;flex-wrap:wrap" }, el("span", { class: "grow" }, "🔒 Only you can see these."),
+    fv.items.some((i) => i.vaultId === v.vaultId) ? el("button", { class: "btn sm", onclick: () => shareManyDialog() }, icon("users"), "Share some with family") : null);
+  if (v.family) return el("div", { class: "note small banner stack", style: "gap:8px" },
+    el("div", {}, `Everyone here can see and edit: ${v.members.map((m) => m.accountId === fv.me.accountId ? "you" : m.name).join(", ")}.`,
+      !v.isOwner && v.integrity !== "verified" ? el("span", { class: "pill warn", style: "margin-left:6px" }, "Owner not verified") : null),
+    el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm primary", onclick: () => shareManyDialog() }, icon("plus"), "Add from Personal"),
+      v.isOwner && fv.familyMissing().length ? el("button", { class: "btn sm", onclick: () => addMissingToFamily() }, `Add ${fv.familyMissing().length} more ${fv.familyMissing().length === 1 ? "person" : "people"}`) : null));
   return el("div", { class: "note small banner" }, v.isOwner ? `You own this vault · shared with ${v.members.length - 1} ${v.members.length === 2 ? "person" : "people"}` : `Owned by ${v.owner.name} · everyone here can view and edit`,
     !v.isOwner && v.integrity !== "verified" ? el("span", { class: "pill warn", style: "margin-left:6px" }, "Owner not verified") : null);
 }
@@ -732,11 +741,12 @@ function detailPane() {
       canEdit ? el("button", { class: "icon-btn", title: it.favorite ? "Unfavorite" : "Favorite", onclick: async () => { await fv.saveItem({ ...it, favorite: !it.favorite }); render(); syncSoon(); } }, icon("star")) : null,
       canEdit ? el("button", { class: "btn sm", onclick: () => { state.editing = { ...it }; render(); } }, icon("edit"), "Edit") : null),
     el("div", { class: "detail-head" }, tile(it.title), el("div", { class: "grow" }, el("h2", {}, it.title || "(untitled)"),
-      el("div", { class: "row", style: "margin-top:4px;flex-wrap:wrap" }, el("span", { class: "pill accent" }, vault?.type === "personal" ? "🔒 " : "Shared · ", vault?.name || ""),
+      el("div", { class: "row", style: "margin-top:4px;flex-wrap:wrap" }, el("span", { class: "pill accent" }, vault?.type === "personal" ? "🔒 Personal · only you" : `Shared · ${vault?.name || ""}`),
         it.unsynced ? el("span", { class: "pill warn" }, "Not synced yet") : null,
         it.passkeys?.length ? el("span", { class: "pill" }, icon("passkey"), "Passkey") : null,
         it.password && C.strength(it.password).score < 2 ? el("span", { class: "pill danger" }, "Weak password") : null,
         it.password && fv.items.some((o) => !(o.id === it.id && o.vaultId === it.vaultId) && o.password === it.password) ? el("span", { class: "pill warn" }, "Reused password") : null))),
+    canEdit ? shareRow(it, vault) : null,
     fields.children.length ? fields : null,
     it.fields?.length ? el("div", {}, el("div", { class: "section-title" }, "More fields"), el("div", { class: "fields" }, it.fields.map((f) => field(f.label, f.value, { secret: f.secret })))) : null,
     it.passkeys?.length ? el("div", {}, el("div", { class: "section-title" }, `Passkey${it.passkeys.length > 1 ? "s" : ""}`),
@@ -761,7 +771,7 @@ function editor(draft) {
   const inp = (key, props = {}) => { const { tag, ...rest } = props; const i = el(tag || "input", { ...(tag ? {} : { type: "text" }), value: draft[key] || "", ...rest }); i.addEventListener("input", () => { draft[key] = i.value; }); return i; };
   const type = el("select", { onchange: (e) => { draft.type = e.target.value; render(); } }, el("option", { value: "login" }, "Login"), el("option", { value: "note" }, "Secure note"), el("option", { value: "card" }, "Credit card"));
   type.value = draft.type || "login";
-  const vsel = el("select", { onchange: (e) => { draft.vaultId = e.target.value; } }, ...writableVaults().map((v) => el("option", { value: v.vaultId }, v.name)));
+  const vsel = el("select", { onchange: (e) => { draft.vaultId = e.target.value; } }, ...writableVaults().map((v) => el("option", { value: v.vaultId }, vaultLabel(v))));
   vsel.value = draft.vaultId;
   const pw = passwordField({ value: draft.password || "", autocomplete: "new-password" }); pw.input.type = "text"; pw.input.classList.add("mono");
   pw.input.addEventListener("input", () => { draft.password = pw.input.value; });
@@ -807,6 +817,140 @@ function contactChecklist(excludeIds = [], provider = null) {
       : el("div", { class: "note small" }, "No family contacts yet. Add people under Family & recovery by exchanging contact cards."),
   };
 }
+// ---------------- the Family vault ----------------
+const vaultLabel = (v) => v.type === "personal" ? `${v.name} (only you)` : v.family ? `${v.name} (shared with family)` : `${v.name} (shared)`;
+
+function familyVaultCard() {
+  const fam = fv.familyVault;
+  const card = el("div", { class: "card stack fam-card" }, el("div", { class: "row", style: "gap:10px" }, vaultIco(fam || { family: true }), el("b", { class: "grow" }, "Family vault")));
+  if (!fam) {
+    card.append(el("div", { class: "small muted" }, "One shared place for the passwords the whole family uses, like Wi-Fi, Netflix or the electricity account. Everything else stays in your Personal vault, which only you can see."),
+      el("div", {}, el("button", { class: "btn sm primary", onclick: () => familyVaultSetup() }, icon("users"), "Set up Family vault")));
+    return card;
+  }
+  const n = fv.items.filter((i) => i.vaultId === fam.vaultId).length;
+  const missing = fv.familyMissing();
+  card.append(el("div", { class: "small" }, `${n} shared password${n === 1 ? "" : "s"} · ${fam.members.map((m) => m.accountId === fv.me.accountId ? "you" : m.name).join(", ")}`),
+    el("div", { class: "small muted" }, fam.isOwner ? "You own it: only you can add or remove people. Everyone in it can add and edit passwords." : `${fam.owner.name} owns it. You can add and edit passwords.`),
+    el("div", { class: "row", style: "flex-wrap:wrap" },
+      el("button", { class: "btn sm primary", onclick: () => go("items", { filter: fam.vaultId, selected: null }) }, "Open"),
+      el("button", { class: "btn sm", onclick: () => shareManyDialog() }, icon("plus"), "Add from Personal"),
+      missing.length ? el("button", { class: "btn sm", onclick: () => addMissingToFamily() }, `Add ${missing.map((c) => c.name).join(", ")}`) : null,
+      fam.isOwner ? el("button", { class: "btn sm", onclick: () => shareInstructions(fam.vaultId) }, "Invite code") : null));
+  return card;
+}
+
+/** Create the Family vault: choose who's in it (verified people ticked). Resolves to its vaultId, or null. */
+async function familyVaultSetup({ then } = {}) {
+  if (fv.familyVault) return fv.familyVault.vaultId;
+  if (home() === "local") {
+    const r = await dialog("The Family vault needs cloud storage", el("p", { style: "margin:0" }, "A shared vault lives in Google Drive or OneDrive so family members can open it. Move your CredSafe there first — it keeps everything you have."),
+      [{ label: "Not now" }, { label: "Back up & sync…", cls: "primary", value: "move" }]);
+    if (r === "move") moveToCloudDialog();
+    return null;
+  }
+  const list = contactChecklist([], home());
+  for (const b of list.boxes) if (b.ok && b.c.verified) b.box.checked = true;
+  const body = el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Passwords you put in the Family vault are shared with the people you tick. Everything else stays in your Personal vault — only you can see it."),
+    list.boxes.length ? el("div", { class: "field" }, el("span", { class: "small muted" }, "Share with (they can see and edit)"), list.node)
+      : el("div", { class: "note small" }, "No family contacts yet. You can create it now and add people later from Family & recovery."),
+    el("div", { class: "small faint" }, `Stored encrypted in your ${storageOf()}. You're the owner: only you can add or remove people.`));
+  let id = null;
+  await dialog("Set up the Family vault", body, [{ label: "Cancel" }, { label: "Create Family vault", cls: "primary", onClick: async () => {
+    try { id = await fv.createFamilyVault(list.chosen()); } catch (e) { toast(errMsg(e)); return false; }
+  } }]);
+  if (!id) return null;
+  syncSoon();
+  if (then) await then(id);
+  else go("items", { filter: id, selected: null });
+  if (list.chosen().length) setTimeout(() => shareInstructions(id), 50); else toast("Family vault created");
+  return id;
+}
+
+async function addMissingToFamily() {
+  const fam = fv.familyVault; if (!fam) return;
+  const missing = fv.familyMissing();
+  if (!missing.length) return;
+  const unverified = missing.filter((c) => !c.verified);
+  if (!(await confirmDialog(`Add ${missing.map((c) => c.name).join(", ")}?`,
+    `They'll see and can edit everything in the Family vault.${unverified.length ? ` ${unverified.map((c) => c.name).join(", ")} ${unverified.length === 1 ? "isn't" : "aren't"} verified yet — compare key fingerprints first if you can.` : ""}`, "Add", false))) return;
+  try { for (const c of missing) await fv.addMember(fam.vaultId, c.accountId); toast("Added"); render(); shareInstructions(fam.vaultId); }
+  catch (e) { toast(errMsg(e)); render(); }
+}
+
+/** Share (move) one item from Personal to the Family vault, after showing who will see it. */
+async function shareWithFamily(it) {
+  let fam = fv.familyVault;
+  if (!fam) {
+    const id = await familyVaultSetup({ then: async (vid) => { await fv.moveItems([{ id: it.id, vaultId: it.vaultId }], vid); state.selected = { id: it.id, vaultId: vid }; render(); syncSoon(); } });
+    if (id) toast(`"${it.title}" is now shared with your family`);
+    return;
+  }
+  const who = fam.members.filter((m) => m.accountId !== fv.me.accountId).map((m) => m.name);
+  if (!(await confirmDialog(`Share "${it.title}" with your family?`, who.length ? `${who.join(", ")} will be able to see and edit it. It moves from Personal to the ${fam.name} vault.` : `It moves to the ${fam.name} vault. Nobody else is in it yet.`, "Share", false))) return;
+  try { await fv.moveItems([{ id: it.id, vaultId: it.vaultId }], fam.vaultId); state.selected = { id: it.id, vaultId: fam.vaultId }; render(); syncSoon(); toast("Shared with family"); }
+  catch (e) { toast(errMsg(e)); }
+}
+
+/** Move a shared item back to Personal. */
+async function makePersonal(it) {
+  const personal = fv.vaults.find((v) => v.type === "personal");
+  const from = fv.vault(it.vaultId);
+  if (!(await confirmDialog(`Make "${it.title}" personal?`, `It's removed from "${from?.name}" for everyone and kept only in your Personal vault.${from && !from.isOwner ? ` ${from.owner.name} and the others will no longer have it.` : ""} They may already have seen it — change the password if that matters.`, "Make personal", false))) return;
+  try { await fv.moveItems([{ id: it.id, vaultId: it.vaultId }], personal.vaultId); state.selected = { id: it.id, vaultId: personal.vaultId }; render(); syncSoon(); toast("Now only you can see it"); }
+  catch (e) { toast(errMsg(e)); }
+}
+
+/** Move to any other vault. */
+async function moveToDialog(it) {
+  const others = writableVaults().filter((v) => v.vaultId !== it.vaultId);
+  const sel = el("select", {}, others.map((v) => el("option", { value: v.vaultId }, vaultLabel(v))));
+  const to = await dialog(`Move "${it.title}"`, el("div", { class: "stack" }, lab("Move to", sel),
+    el("div", { class: "small muted" }, "Whoever is in that vault will be able to see and edit it.")),
+    [{ label: "Cancel" }, { label: "Move", cls: "primary", onClick: () => sel.value }]);
+  if (!to) return;
+  try { await fv.moveItems([{ id: it.id, vaultId: it.vaultId }], to); state.selected = { id: it.id, vaultId: to }; render(); syncSoon(); toast(`Moved to ${fv.vault(to)?.name}`); }
+  catch (e) { toast(errMsg(e)); }
+}
+
+/** The row under an item's title: who can see it, and the one-tap share / make-personal action. */
+function shareRow(it, vault) {
+  const moreVaults = writableVaults().filter((v) => v.vaultId !== it.vaultId).length > 1;
+  const more = moreVaults ? el("button", { class: "btn sm ghost", onclick: () => moveToDialog(it) }, "Move to…") : null;
+  if (vault.type === "personal") {
+    return el("div", { class: "share-row" }, el("div", { class: "grow small muted" }, "Only you can see this."),
+      el("button", { class: "btn sm primary", onclick: () => shareWithFamily(it) }, icon("users"), "Share with family"), more);
+  }
+  const who = vault.members.filter((m) => m.accountId !== fv.me.accountId).map((m) => m.name);
+  return el("div", { class: "share-row" }, el("div", { class: "grow small muted" }, who.length ? `Shared with ${who.join(", ")}` : "Shared vault (nobody else yet)"),
+    el("button", { class: "btn sm", onclick: () => makePersonal(it) }, icon("lock"), vault.isOwner ? "Make personal" : "Move to my Personal"), more);
+}
+
+/** Pick several Personal items and share them with the family in one go. */
+async function shareManyDialog() {
+  const personal = fv.vaults.find((v) => v.type === "personal");
+  const items = fv.items.filter((i) => i.vaultId === personal.vaultId);
+  if (!items.length) return toast("Your Personal vault is empty");
+  const q = el("input", { type: "search", placeholder: "Search" });
+  const boxes = items.map((i) => ({ i, box: el("input", { type: "checkbox" }) }));
+  const count = el("span", {});
+  const upd = () => { const n = boxes.filter((b) => b.box.checked).length; count.textContent = n ? ` (${n})` : ""; };
+  const rows = boxes.map(({ i, box }) => { box.addEventListener("change", upd); return el("label", { class: "check pick-row" }, box, tile(i.title), el("div", { class: "grow" }, el("div", {}, i.title || "(untitled)"), el("div", { class: "small muted" }, i.username || i.url || (i.type === "note" ? "Secure note" : i.type === "card" ? "Card" : "")))); });
+  q.addEventListener("input", () => { const t = q.value.toLowerCase(); rows.forEach((r, k) => { const i = boxes[k].i; r.style.display = !t || `${i.title} ${i.username} ${i.url}`.toLowerCase().includes(t) ? "" : "none"; }); });
+  const fam = fv.familyVault;
+  const who = fam ? fam.members.filter((m) => m.accountId !== fv.me.accountId).map((m) => m.name) : [];
+  const ok = await dialog("Share with family", el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, fam ? (who.length ? `Tick the passwords ${who.join(", ")} should have. They move to the ${fam.name} vault.` : `Tick the passwords to move to the ${fam.name} vault.`) : "Tick the passwords to share. Next you'll choose who's in the Family vault."),
+    q, el("div", { class: "pick-list" }, rows), el("div", { class: "small muted" }, "The rest stay in Personal, where only you can see them.")),
+    [{ label: "Cancel" }, { label: el("span", {}, "Share", count), cls: "primary", onClick: () => boxes.some((b) => b.box.checked) || (toast("Tick at least one"), false) }]);
+  if (!ok) return;
+  const refs = boxes.filter((b) => b.box.checked).map((b) => ({ id: b.i.id, vaultId: b.i.vaultId }));
+  const run = async (vid) => { const n = await fv.moveItems(refs, vid); render(); syncSoon(); toast(`${n} password${n === 1 ? "" : "s"} shared with family`); };
+  if (fam) { try { await run(fam.vaultId); go("items", { filter: fam.vaultId, selected: null }); } catch (e) { toast(errMsg(e)); } }
+  else await familyVaultSetup({ then: async (vid) => { await run(vid); go("items", { filter: vid, selected: null }); } });
+}
+
 async function newVaultDialog() {
   const name = el("input", { type: "text", placeholder: "e.g. Family, Streaming, Kids' school" });
   if (home() === "local") {
@@ -868,7 +1012,7 @@ async function joinVaultDialog() {
 
 async function vaultDialog(vaultId) {
   const v = fv.vault(vaultId); if (!v) return;
-  if (v.type === "personal") return dialog("Personal vault", el("p", {}, `Only you can see items in your personal vault. It's stored encrypted in your own ${storageOf(v.provider)}. To share items, create a shared vault and move them there.`), [{ label: "OK", cls: "primary" }]);
+  if (v.type === "personal") return dialog("Personal vault", el("p", {}, `Only you can see items in your personal vault. It's stored encrypted in your own ${storageOf(v.provider)}. To share a password, open it and tap "Share with family", or use "Share some with family" here.`), [{ label: "OK", cls: "primary" }]);
   const refresh = () => { closeDialogs(); render(); vaultDialog(vaultId); };
   const act = async (fn, msg) => { try { await fn(); toast(msg); refresh(); } catch (e) { toast(errMsg(e)); } };
   if (!v.isOwner) {
@@ -943,6 +1087,8 @@ function familyPage() {
   const fpEl = el("span", { class: "mono" });
   C.accountFingerprint(fv.me.publicKey, fv.me.signPublicKey).then((f) => { fpEl.textContent = f; });
 
+  page.append(familyVaultCard());
+
   page.append(el("div", { class: "card stack invite-card" }, el("b", {}, "Invite someone new"),
     el("div", { class: "small muted" }, "Send this link to a family member. It opens CredSafe, they sign up with Google or Microsoft, and you're both added to each other's contacts."),
     el("details", {}, el("summary", { class: "btn sm primary", style: "display:inline-flex" }, icon("users"), "Get my invite link"), el("div", { style: "margin-top:10px" }, linkBox(inviteLink(), "Invite link")))));
@@ -1002,7 +1148,14 @@ async function verifyDialog(accountId) {
     el("p", { class: "small muted", style: "margin:0" }, `Yours, for them to check: `, el("span", { class: "mono" }, mine)),
     el("p", { class: "small muted", style: "margin:0" }, "Matching fingerprints prove nobody swapped the card on the way.")),
     [{ label: "Later", value: false }, { label: "They match", cls: "primary", value: true }]);
-  if (ok) { await fv.setContactVerified(accountId, true); render(); syncSoon(); toast(`${c.name} verified`); }
+  if (ok) {
+    await fv.setContactVerified(accountId, true); render(); syncSoon(); toast(`${c.name} verified`);
+    const fam = fv.familyVault;
+    if (fam?.isOwner && fv.familyMissing().some((x) => x.accountId === accountId)
+      && await confirmDialog(`Add ${c.name} to the Family vault?`, `${c.name} will see and can edit the ${fam.members.length > 1 ? fam.members.length - 1 + " " : ""}passwords you share with the family. Your Personal vault stays private.`, "Add", false)) {
+      try { await fv.addMember(fam.vaultId, accountId); render(); toast(`${c.name} added`); shareInstructions(fam.vaultId); } catch (e) { toast(errMsg(e)); }
+    }
+  }
 }
 
 async function recoverySetupDialog() {

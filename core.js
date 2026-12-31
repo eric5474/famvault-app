@@ -190,11 +190,12 @@ export class FamVault {
     return { secretKey };
   }
 
-  async #newVaultFile({ vaultId, type, name, owner, members, vkRaw, signKey }) {
+  async #newVaultFile({ vaultId, type, name, owner, members, vkRaw, signKey, family = false }) {
     const vk = await C.aesKeyFromRaw(vkRaw);
     const f = {
       format: VAULT_FORMAT, vaultId, type, owner: pubRecord(owner), keyVersion: 1, createdAt: nowMs(),
-      encName: await C.encryptJSON(vk, { name }, nameAad(vaultId, 1)),
+      // the vault's "meta" (name, and whether it's the family's shared vault) is encrypted like its items
+      encName: await C.encryptJSON(vk, family ? { name, family: true } : { name }, nameAad(vaultId, 1)),
       members: await Promise.all(members.map(async (m) => ({
         ...pubRecord(m), role: m.accountId === owner.accountId ? "owner" : "member", wrappedKey: await C.rsaWrap(m.publicKey, vkRaw),
       }))),
@@ -537,11 +538,12 @@ export class FamVault {
     for (const rec of await this.#allVaultRecs()) {
       const f = rec.remote;
       if (!f) { vaults.push({ vaultId: rec.vaultId, fileId: rec.fileId, provider: rec.provider || "google", name: "Loading…", type: "shared", status: rec.status, error: rec.error, members: [], isOwner: false, pendingCount: 0 }); continue; }
-      let name = "Vault", integrity = "unknown";
+      let name = "Vault", integrity = "unknown", family = false;
       try {
         integrity = await this.#checkMembership(f);
         const k = await this.#vaultKey(f);
-        name = (await C.decryptJSON(k, f.encName, nameAad(f.vaultId, f.keyVersion))).name;
+        const meta = await C.decryptJSON(k, f.encName, nameAad(f.vaultId, f.keyVersion));
+        name = meta.name; family = f.type === "shared" && !!meta.family;
       } catch (e) { rec.status = rec.status === "lost" ? "lost" : "error"; rec.error = e.message; }
       const overlay = { ...f.items, ...rec.sent, ...rec.pending };
       for (const [id, r] of Object.entries(overlay)) {
@@ -552,13 +554,14 @@ export class FamVault {
         } catch { /* skip unreadable */ }
       }
       vaults.push({
-        vaultId: f.vaultId, fileId: rec.fileId, provider: rec.provider || "google", type: f.type, name, status: rec.status, error: rec.error, integrity,
+        vaultId: f.vaultId, fileId: rec.fileId, provider: rec.provider || "google", type: f.type, name, family, status: rec.status, error: rec.error, integrity,
         isOwner: f.owner.accountId === this.me.accountId, owner: f.owner, keyVersion: f.keyVersion,
         members: f.members.map((m) => ({ accountId: m.accountId, name: m.name, email: m.email, role: m.role })),
         pendingCount: Object.keys(rec.pending).length, lastSync: rec.lastSync,
       });
     }
-    vaults.sort((a, b) => (a.type === "personal" ? -1 : b.type === "personal" ? 1 : a.name.localeCompare(b.name)));
+    const rank = (v) => (v.type === "personal" ? 0 : v.family ? 1 : 2);
+    vaults.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     items.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
     if (gen !== this.#viewGen) return;
     this.vaults = vaults; this.items = items;
@@ -770,13 +773,13 @@ export class FamVault {
     return { ...c, email };
   }
 
-  async createSharedVault(name, memberIds = []) {
+  async createSharedVault(name, memberIds = [], { family = false } = {}) {
     const provider = this.provider || "google";
     if (provider === "local") throw new FamVaultError("needs_cloud", "Shared vaults live in Google Drive or OneDrive. Move your CredSafe there first: Settings → Back up & sync.");
     const members = [this.me, ...memberIds.map((id) => this.#memberFor(this.#contact(id), provider))];
     const vaultId = C.newId();
     const vkRaw = C.randomBytes(32);
-    const file = await this.#newVaultFile({ vaultId, type: "shared", name, owner: this.me, members, vkRaw, signKey: this.keys.signKey });
+    const file = await this.#newVaultFile({ vaultId, type: "shared", name, owner: this.me, members, vkRaw, signKey: this.keys.signKey, family });
     const created = await this.drive.create({
       name: `CredSafe shared vault ${vaultId.slice(0, 6)}.famvault`, mimeType: VAULT_MIME, content: JSON.stringify(file),
       writersCanShare: false, appProperties: { famvault: "vault", vaultId },
@@ -818,7 +821,8 @@ export class FamVault {
   async renameVault(vaultId, name) {
     await this.#ownerWrite(vaultId, async (next) => {
       const k = await this.#vaultKey(next);
-      next.encName = await C.encryptJSON(k, { name }, nameAad(vaultId, next.keyVersion));
+      const meta = await C.decryptJSON(k, next.encName, nameAad(vaultId, next.keyVersion));
+      next.encName = await C.encryptJSON(k, { ...meta, name }, nameAad(vaultId, next.keyVersion));
     });
   }
 
@@ -838,6 +842,44 @@ export class FamVault {
     return !!(c && !c.removed && FamVault.emailFor(c, provider));
   }
 
+  // ---------- the Family vault: one shared vault for everything the family shares ----------
+  /** The Family vault this person can use (the one they own first, then the oldest they're in). */
+  get familyVault() {
+    const fam = this.vaults.filter((v) => v.family && v.status !== "lost");
+    return fam.find((v) => v.isOwner) || fam[0] || null;
+  }
+  /** Contacts that could be added to a vault stored where this account lives. */
+  familyCandidates(provider = this.provider || "google") {
+    return this.contacts.filter((c) => FamVault.emailFor(c, provider));
+  }
+  /** Contacts not yet in the Family vault who could be added (owner only). */
+  familyMissing() {
+    const v = this.familyVault;
+    if (!v || !v.isOwner) return [];
+    return this.familyCandidates(v.provider).filter((c) => !v.members.some((m) => m.accountId === c.accountId));
+  }
+  /** Create the Family vault (or return the existing one), shared with the given contacts (default: everyone reachable). */
+  async createFamilyVault(memberIds = null, name = "Family") {
+    if (this.familyVault) return this.familyVault.vaultId;
+    const ids = memberIds ?? this.familyCandidates().map((c) => c.accountId);
+    return this.createSharedVault(name, ids, { family: true });
+  }
+  /** Move items to another vault (e.g. Personal → Family to share them, or back to make them private). */
+  async moveItems(refs, toVaultId) {
+    const to = this.vault(toVaultId);
+    if (!to) throw new FamVaultError("no_vault", "That vault isn't available");
+    if (to.status === "lost") throw new FamVaultError("lost", "You no longer have access to that vault");
+    let moved = 0;
+    for (const { id, vaultId } of refs) {
+      if (vaultId === toVaultId) continue;
+      const it = this.items.find((i) => i.id === id && i.vaultId === vaultId);
+      if (!it) continue;
+      await this.saveItem({ ...it, vaultId: toVaultId });
+      moved++;
+    }
+    return moved;
+  }
+
   /** Remove a member: revoke their Drive access, then switch the vault to a new key. */
   async removeMember(vaultId, accountId) {
     if (accountId === this.me.accountId) throw new FamVaultError("self", "You own this vault. Delete it instead.");
@@ -855,7 +897,7 @@ export class FamVault {
       const newRaw = C.randomBytes(32);
       const newKey = await C.aesKeyFromRaw(newRaw);
       const kv = oldKv + 1;
-      const { name } = await C.decryptJSON(oldKey, next.encName, nameAad(vaultId, oldKv));
+      const meta = await C.decryptJSON(oldKey, next.encName, nameAad(vaultId, oldKv));
       const items = {};
       for (const [id, r] of Object.entries(next.items)) {
         if (r.deleted || !r.enc) { items[id] = { ...r, kv, enc: null }; continue; }
@@ -864,7 +906,7 @@ export class FamVault {
       }
       next.members = await Promise.all(filterMembers(next.members).map(async (m) => ({ ...m, wrappedKey: await C.rsaWrap(m.publicKey, newRaw) })));
       next.keyVersion = kv;
-      next.encName = await C.encryptJSON(newKey, { name }, nameAad(vaultId, kv));
+      next.encName = await C.encryptJSON(newKey, meta, nameAad(vaultId, kv));
       next.items = items;
       const mine = next.members.find((m) => m.accountId === this.me.accountId).wrappedKey;
       await this.store.set(`vk:${vaultId}:${kv}`, mine);
