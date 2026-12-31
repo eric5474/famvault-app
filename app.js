@@ -138,7 +138,13 @@ async function copy(text, what = "Copied") {
     copy._t = setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText(""); } catch { /* */ } }, prefs.clipboardSec * 1000);
   } catch { toast("Couldn't copy (clipboard needs HTTPS)"); }
 }
+const utf8b64 = (text) => C.b64(new TextEncoder().encode(text));
 function download(filename, content, type = "text/plain") {
+  // inside the Android app there's no browser download: ask Android where to save it
+  if (native.can("saveFile")) {
+    native.call("saveFile", filename, type, utf8b64(content)).then((r) => { if (r.ok) toast(`Saved ${r.name || filename}`); else if (r.code !== "cancelled") toast(r.message || "Couldn't save the file"); });
+    return;
+  }
   const a = el("a", { href: URL.createObjectURL(new Blob([content], { type })), download: filename });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -310,6 +316,7 @@ function renderWelcome() {
     el("div", { class: "or-line" }, el("span", {}, "or")),
     el("button", { type: "button", class: "btn block provider local", onclick: () => go("local") }, providerMark("local"),
       el("span", { class: "grow" }, el("span", { class: "pt" }, "Start without an account"), el("span", { class: "ps" }, "Kept on this device only · connect Google or Microsoft later to back up and sync"))),
+    el("button", { type: "button", class: "btn ghost sm block", style: "margin-top:10px", onclick: () => restoreFromFile() }, icon("import"), "Restore from a backup file"),
     el("p", { class: "small faint", style: "margin-top:16px" }, "New here? The same buttons create your account. CredSafe only gets its own private folder — never your email, documents or photos. ", el("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy")));
 }
 
@@ -475,6 +482,7 @@ async function startMain() {
   await refreshBio();
   render();
   offerBiometrics();
+  phoneBackupSoon(1500);
   syncNow({ quiet: true, full: true });
   if (pendingLink) setTimeout(handlePendingLink, 300);
   if (fv.chat.available) fv.chat.ensureMailbox().then(() => chatTick(true)).catch(() => {});
@@ -529,12 +537,13 @@ async function syncNow({ quiet = false, full = false } = {}) {
   } catch (e) {
     state.sync.error = e instanceof AuthNeeded ? "reconnect:" + e.provider + (e.shared ? ":shared" : "") : navigator.onLine === false ? "offline" : errMsg(e);
   } finally { state.sync.busy = false; }
+  if (state.sync.changed) phoneBackupSoon();
   if (fv.unlocked && state.sync.changed && !document.querySelector(".overlay") && !state.editing && state.view !== "chats") render(); else updateSyncChip();
 }
 // Live sync: local edits go up right away; other people's edits are picked up from Drive's
 // change feed every few seconds while FamVault is open (one tiny request when nothing changed).
 let syncTimer = null;
-const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow({ quiet: true }), 300); };
+const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow({ quiet: true }), 300); phoneBackupSoon(); };
 const LIVE_MS = config.liveSyncSeconds ? config.liveSyncSeconds * 1000 : 8000;
 setInterval(() => { if (fv.unlocked && !document.hidden) syncNow({ quiet: true }); }, LIVE_MS);
 setInterval(() => { if (fv.unlocked && !document.hidden) syncNow({ quiet: true, full: true }); }, 5 * 60000);
@@ -1560,6 +1569,7 @@ function settingsPage() {
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
     home() === "local" ? backupCard() : null,
+    phoneBackupCard(),
     linkedSignInsCard(),
     el("div", { class: "card stack" }, el("b", {}, "Security"), biometricSetting(), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
@@ -1589,6 +1599,94 @@ function settingsPage() {
       el("div", {}, "Everything is encrypted on your device (AES-256-GCM) before it goes to Google Drive or OneDrive. Your key comes from your master password (PBKDF2, 650,000 rounds) combined with your 128-bit Secret Key. Shared vaults have their own key, sealed to each member's RSA-3072 key; the owner signs the member list. Recovery splits a key between your helpers (Shamir's secret sharing).")));
 }
 /** Settings card for a "this device only" vault. */
+// ---------------- backup file on this phone ----------------
+const PB_KEY = "credsafe.phoneBackup";
+const pbState = () => { try { return JSON.parse(localStorage.getItem(PB_KEY)) || {}; } catch { return {}; } };
+const pbSave = (patch) => { try { localStorage.setItem(PB_KEY, JSON.stringify({ ...pbState(), ...patch })); } catch { /* */ } };
+const phoneBackupOn = () => native.can("backupWrite") && !!native.sync("backupInfo")?.on;
+async function backupHash(text) {
+  const t = text.replace(/"createdAt":\d+/, ""); // same content = same file, whatever the time
+  return C.b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t))));
+}
+let pbTimer = null;
+/** Keep the phone backup file up to date: a few seconds after something changes, if the content did. */
+function phoneBackupSoon(delay = 4000) {
+  if (!native.can("backupWrite")) return;
+  clearTimeout(pbTimer);
+  pbTimer = setTimeout(async () => {
+    if (!fv.unlocked || !phoneBackupOn()) return;
+    try {
+      const text = await fv.exportBackup();
+      const hash = await backupHash(text);
+      if (hash === pbState().hash && !pbState().error) return;
+      const r = await native.call("backupWrite", utf8b64(text));
+      if (r.ok) pbSave({ hash, at: Date.now(), error: null });
+      else pbSave({ error: r.message || "Couldn't write the backup file" });
+    } catch (e) { pbSave({ error: errMsg(e) }); }
+    if (state.view === "settings" && !document.querySelector(".overlay")) render();
+  }, delay);
+}
+async function choosePhoneBackup() {
+  try {
+    const text = await fv.exportBackup();
+    const r = await native.call("backupChoose", utf8b64(text));
+    if (!r.ok) { if (r.code !== "cancelled") toast(r.message || "Couldn't save there"); return false; }
+    pbSave({ hash: await backupHash(text), at: Date.now(), error: null, name: r.name });
+    toast(`Backup saved to ${r.name}`); render(); return true;
+  } catch (e) { toast(errMsg(e)); return false; }
+}
+function phoneBackupCard() {
+  const card = el("div", { class: "card stack" }, el("div", { class: "row", style: "gap:8px" }, icon("save"), el("b", { class: "grow" }, "Backup on this phone")));
+  const restoreHint = el("div", { class: "small muted" }, "If CredSafe is removed or the phone is reset, reinstall it and tap \"Restore from a backup file\" on the first screen. You'll need your Emergency Kit (Secret Key) and master password.");
+  if (native.can("backupWrite")) {
+    const info = native.sync("backupInfo") || {};
+    const st = pbState();
+    if (!info.on) {
+      card.append(el("div", { class: "small muted" }, "Keep an encrypted copy of all your passwords and passkeys in a file on this phone (for example in Downloads). CredSafe updates it by itself whenever something changes, and it stays on the phone even if CredSafe is uninstalled."),
+        el("div", {}, el("button", { class: "btn sm primary", onclick: choosePhoneBackup }, "Turn on phone backup")));
+    } else {
+      card.append(el("div", { class: "small" }, `Saved in `, el("b", {}, info.name || "your backup file"), st.at ? ` · updated ${fmtDate(st.at)}` : ""),
+        st.error ? el("div", { class: "warnbox small" }, st.error) : el("div", { class: "small muted" }, "Updated automatically whenever your passwords or passkeys change. It's encrypted: without your Secret Key and master password it's useless."),
+        el("div", { class: "row", style: "flex-wrap:wrap" },
+          el("button", { class: "btn sm", onclick: async () => { pbSave({ hash: null }); phoneBackupSoon(0); toast("Saving…"); } }, "Save now"),
+          el("button", { class: "btn sm", onclick: choosePhoneBackup }, "Change file"),
+          el("button", { class: "btn sm", onclick: async () => { native.sync("backupStop"); pbSave({ hash: null, at: null, error: null }); toast("Phone backup turned off. The file stays where it is."); render(); } }, "Turn off")));
+    }
+    card.append(restoreHint);
+  } else {
+    card.append(el("div", { class: "small muted" }, "Download an encrypted copy of all your passwords and passkeys to keep on this device or a USB stick. In the Android app it updates by itself."),
+      el("div", {}, el("button", { class: "btn sm primary", onclick: async () => { try { download(`CredSafe-backup-${new Date().toISOString().slice(0, 10)}.json`, await fv.exportBackup(), "application/json"); } catch (e) { toast(errMsg(e)); } } }, icon("save"), "Download backup file")),
+      restoreHint);
+  }
+  return card;
+}
+
+/** First screen: restore a backup file onto this device. */
+async function restoreFromFile() {
+  const input = el("input", { type: "file", accept: ".json,application/json,application/octet-stream,text/plain" });
+  const file = await new Promise((resolve) => { input.onchange = () => resolve(input.files[0] || null); input.click(); });
+  if (!file) return;
+  let cover;
+  try { cover = FamVault.readBackup(await file.text()); } catch (e) { return toast(errMsg(e)); }
+  const sk = el("input", { type: "text", class: "mono", placeholder: "FV1-XXXXX-XXXXX-…", autocomplete: "off", spellcheck: "false" });
+  const pw = passwordField({ autocomplete: "current-password" });
+  const ok = await dialog("Restore from backup", el("div", { class: "stack" },
+    el("div", { class: "member" }, avatar(cover.name), el("div", { class: "grow" }, el("b", {}, cover.name || "CredSafe"), el("div", { class: "small muted" }, `${cover.email} · backed up ${fmtDate(cover.createdAt)}`),
+      el("div", { class: "small muted" }, `${cover.itemCount ?? "?"} items in ${cover.vaultCount} vault${cover.vaultCount === 1 ? "" : "s"}`))),
+    lab("Secret Key (from your Emergency Kit)", sk), lab("Master password", pw.node),
+    el("div", { class: "small muted" }, "Everything comes back on this device: passwords, passkeys, notes, cards and family contacts. Then you can connect Google Drive or OneDrive again in Settings → Back up & sync.")),
+    [{ label: "Cancel" }, { label: "Restore", cls: "primary", onClick: async () => {
+      try { await fv.restoreBackup(cover.backup, { password: pw.input.value, secretKey: sk.value }); return true; }
+      catch (e) { toast(errMsg(e)); return false; }
+    } }]);
+  if (!ok) return;
+  await startMain();
+  toast(`Restored ${fv.items.length} items`);
+  if (native.can("backupChoose") && !phoneBackupOn()) {
+    setTimeout(async () => { if (await confirmDialog("Keep a backup on this phone?", "Choose where to keep the encrypted backup file (for example your old one in Downloads). CredSafe keeps it up to date.", "Choose file", false)) choosePhoneBackup(); }, 2500);
+  }
+}
+
 function backupCard() {
   return el("div", { class: "card stack backup-card" }, el("b", {}, "Back up & sync"),
     el("div", { class: "small muted" }, "Your vault is only on this device. Move it to Google Drive or OneDrive to back it up, use it on your other devices and share vaults with family. Everything you have comes along."),

@@ -34,4 +34,10 @@ export const native = {
     return new Promise((resolve) => { pending.set(id, resolve); bridge[method](id, ...args); });
   },
   openExternal(url) { if (bridge) bridge.openExternal(url); },
+  /** Call a bridge method that answers right away (no callback). */
+  sync(method, ...args) {
+    if (!bridge || typeof bridge[method] !== "function") return null;
+    try { return JSON.parse(bridge[method](...args)); } catch { return null; }
+  },
+  can(method) { return !!bridge && typeof bridge[method] === "function"; },
 };

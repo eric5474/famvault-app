@@ -11,9 +11,9 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app
 
-Test version 0.1.10.
+Test version 0.1.11.
 
-**Download:** [CredSafe-android-0.1.10.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.10.apk)
+**Download:** [CredSafe-android-0.1.11.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.11.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -26,14 +26,26 @@ To install:
 3. Tap **Install**. If Play Protect warns about an unknown app, tap **More details → Install anyway**.
 4. Open CredSafe and sign in with the same Google or Microsoft account you use on the web.
 
-> **Test version.** Google and Microsoft sign-in in the Android app start working once the app is
-> registered with them (in progress). Until then, choose **Start without an account**: your vault stays
-> on the phone, and *Settings → Back up & sync* moves it to Google Drive or OneDrive later. It isn't on the Play Store yet, so updates come as a new download here.
+> **Test version.** It isn't on the Play Store yet, so updates come as a new download here.
+> Any Google account can now sign in (the app is no longer limited to test users).
 
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`2f4b7fe1d412539d240c54086f68c79cd37323c02c1baba012e471f6d74fe926`
+`8e4e4869236422e647287b978d3459cdf9120440ec6fc966a144b483d94b6653`
+
+## Backup on your phone
+
+In the Android app, **Settings → Backup on this phone → Turn on phone backup** and choose where to keep
+the file (for example `Downloads/CredSafe-backup.json`). CredSafe updates it by itself whenever a
+password or passkey changes. The file is encrypted and stays on the phone even if CredSafe is uninstalled.
+
+- **Updating the app** keeps everything; nothing to do.
+- **After reinstalling or on a reset phone:** open CredSafe, tap **Restore from a backup file**, pick the
+  file, and enter your **Secret Key** (Emergency Kit) and **master password**. Passwords, passkeys, notes,
+  cards and family contacts come back. Then Settings → Back up & sync connects Google Drive or OneDrive again.
+- On iPhone or a computer, **Download backup file** in Settings saves the same file by hand.
+- Chats aren't in the backup.
 
 ## Sharing with the family
 

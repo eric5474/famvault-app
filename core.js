@@ -1124,6 +1124,86 @@ export class FamVault {
     return who.email;
   }
 
+  // ---------- backup file (phone / computer) ----------
+  // An encrypted copy of everything needed to bring the account back without Google or Microsoft:
+  // the account file (keys sealed with master password + Secret Key) and every vault file, with
+  // edits not yet uploaded folded in. Like Drive, it holds only ciphertext plus names, emails and
+  // public keys. The Secret Key is NOT in it: restoring needs the Emergency Kit and the password.
+  static BACKUP_FORMAT = "credsafe-backup-1";
+
+  async exportBackup() {
+    if (!this.unlocked) throw new FamVaultError("locked", "Unlock first");
+    const vaults = [];
+    for (const rec of await this.#allVaultRecs()) {
+      if (!rec.remote || rec.status === "lost") continue;
+      const next = clone(rec.remote);
+      for (const [id, p] of Object.entries({ ...rec.sent, ...rec.pending })) {
+        try { await this.#applyPending(next, id, p); } catch { /* keep the last synced copy of that item */ }
+      }
+      vaults.push({ vaultId: rec.vaultId, type: next.type, provider: rec.provider || "google", fileId: rec.fileId, file: next });
+    }
+    const keys = {};
+    for (const k of await this.store.keys("vk:")) keys[k.slice(3)] = await this.store.get(k);
+    const f = this._acc.file;
+    return JSON.stringify({ format: FamVault.BACKUP_FORMAT, createdAt: nowMs(), app: "CredSafe",
+      accountId: f.accountId, name: f.name, email: f.email, provider: this.provider || f.provider || "google",
+      itemCount: this.items.length, account: f, vaults, keys });
+  }
+
+  /** Read a backup file's cover (no secrets needed): {name, email, createdAt, itemCount, vaultCount}. */
+  static readBackup(text) {
+    let b;
+    try { b = typeof text === "string" ? JSON.parse(text) : text; } catch { throw new FamVaultError("bad_backup", "This isn't a CredSafe backup file"); }
+    if (b?.format !== FamVault.BACKUP_FORMAT || b.account?.format !== ACCOUNT_FORMAT || !Array.isArray(b.vaults)) throw new FamVaultError("bad_backup", "This isn't a CredSafe backup file");
+    return { name: b.name, email: b.email, provider: b.provider, createdAt: b.createdAt, itemCount: b.itemCount, vaultCount: b.vaults.length, backup: b };
+  }
+
+  /**
+   * Restore a backup on a device with no CredSafe yet. It comes back as a "this device only" account
+   * (same keys, items, passkeys, contacts and Secret Key); Settings → Back up & sync moves it to
+   * Google Drive or OneDrive again. Shared vaults come back as they were at backup time and
+   * reconnect when their storage is signed in.
+   */
+  async restoreBackup(text, { password, secretKey }) {
+    const { backup: b } = FamVault.readBackup(text);
+    if (await this.localAccount()) throw new FamVaultError("exists", "CredSafe is already set up on this device. Remove it from this device first (Settings) to restore a backup.");
+    const f = clone(b.account);
+    const sk = (secretKey || "").trim().toUpperCase();
+    if (!sk) throw new FamVaultError("need_secret_key", "Enter your Secret Key from your Emergency Kit");
+    const { encKey } = await C.deriveAccountKeys({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });
+    let keys;
+    try { keys = await C.openBundle(encKey, f.sealedKeys, `keys:${f.accountId}`); }
+    catch { throw new FamVaultError("wrong_password", "Wrong master password or Secret Key"); }
+    const adk = await C.aesKeyFromRaw(await C.rsaUnwrap(keys.privateKey, f.wrappedDataKey));
+    const data = await C.decryptJSON(adk, f.data, `data:${f.accountId}`);
+
+    const local = this.drives.local;
+    if (!local) throw new FamVaultError("no_local", "This app can't keep a vault on the device");
+    await this.store.set("ld:identity", { email: f.email, name: f.name || "" });
+    const t = nowMs();
+    for (const [k, w] of Object.entries(b.keys || {})) await this.store.set(`vk:${k}`, w);
+    for (const v of b.vaults) {
+      if (v.type === "personal") {
+        const pv = await local.create({ name: PERSONAL_FILE, appData: true, content: JSON.stringify(v.file) });
+        data.personal = { ...(data.personal || {}), vaultId: v.vaultId, fileId: pv.id, provider: "local" };
+        await this.#saveVaultRec({ vaultId: v.vaultId, fileId: pv.id, provider: "local", version: pv.version, remote: v.file, pending: {}, sent: {}, status: "ok", lastSync: t });
+      } else {
+        // shared: keep the backed-up copy until its Google Drive / OneDrive is connected again
+        await this.#saveVaultRec({ vaultId: v.vaultId, fileId: v.fileId, provider: v.provider, version: null, remote: v.file, pending: {}, sent: {}, status: "ok", lastSync: t, restored: true });
+      }
+    }
+    data.links = { ...(data.links || {}), local: { email: f.email, updatedAt: t } };
+    const nf = { ...f, provider: "local", data: await C.encryptJSON(adk, data, `data:${f.accountId}`) };
+    const af = await local.create({ name: ACCOUNT_FILE, appData: true, content: JSON.stringify(nf) });
+    this._acc = { fileId: af.id, version: af.version, file: nf, dirty: false };
+    await this.#saveAccount(this._acc);
+    await this.#setDevice({ email: f.email, provider: "local", secretKey: sk, deviceId: C.newId() });
+    this.provider = "local";
+    this.who = { email: f.email, name: f.name || "", provider: "local" };
+    await this.#openWithKeys(keys, encKey);
+    return this.me;
+  }
+
   // ---------- master password ----------
   async changePassword({ oldPassword, newPassword }) {
     const f = this._acc.file;
