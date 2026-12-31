@@ -104,7 +104,12 @@ export class FamVault {
   async #device() { return (await this.store.get("device")) || {}; }
   async #setDevice(patch) { await this.store.set("device", { ...(await this.#device()), ...patch }); }
   async localAccount() { return this.store.get("account"); }
-  async #saveAccount(acc) { await this.store.set("account", acc); }
+  async #saveAccount(acc) {
+    await this.store.set("account", acc);
+    // a new master password (or recovery) on any device turns biometric unlock off here
+    const bio = await this.store.get("bio");
+    if (bio && acc?.file && (bio.accountId !== acc.file.accountId || bio.keysUpdatedAt !== (acc.file.keysUpdatedAt || 0))) await this.store.del("bio");
+  }
   async #vaultRec(vaultId) { return this.store.get(`vault:${vaultId}`); }
   async #saveVaultRec(rec) { await this.store.set(`vault:${rec.vaultId}`, rec); }
   async #allVaultRecs() {
@@ -235,7 +240,94 @@ export class FamVault {
     this.provider = f.provider || "google";
     await this.#setDevice({ email: f.email, provider: this.provider, secretKey: sk.trim().toUpperCase(), deviceId: dev.deviceId || C.newId() });
     await this.#openWithKeys(keys, encKey);
+    const bio = await this.store.get("bio");
+    if (bio) await this.store.set("bio", { ...bio, passwordAt: nowMs() });
     return this.me;
+  }
+
+  // ---------- biometric unlock (fingerprint / face) ----------
+  // A random 32-byte "biometric key" seals this account's key bundle on this device only. The
+  // biometric key itself is guarded by the platform (Android Keystore, or a WebAuthn PRF passkey),
+  // which only releases it after a fingerprint or face check. Nothing new goes to the cloud.
+  // The master password is still needed every BIO_MAX_AGE, after a password change, and if the
+  // phone's fingerprints change.
+  static BIO_MAX_AGE = 14 * 24 * 3600 * 1000;
+
+  /** {enabled, kind, needsPassword, reason} for this device. */
+  async biometrics() {
+    const bio = await this.store.get("bio");
+    const acc = await this.localAccount();
+    if (!bio || !acc || bio.accountId !== acc.file.accountId) return { enabled: false };
+    if (bio.keysUpdatedAt !== (acc.file.keysUpdatedAt || 0)) return { enabled: false };
+    const old = nowMs() - (bio.passwordAt || 0) > FamVault.BIO_MAX_AGE;
+    return { enabled: true, kind: bio.kind, label: bio.label, needsPassword: old, reason: old ? "It's been 2 weeks: enter your master password once to keep using it." : "", askForPasswords: !!bio.askForPasswords };
+  }
+
+  /**
+   * Turn biometric unlock on. Needs the master password again (proves it's you), and a protector:
+   * {kind, label, protect(rawKey) -> record, release(record) -> rawKey}. protect() itself asks
+   * for the fingerprint/face.
+   */
+  async enableBiometrics({ password, protector }) {
+    if (!this.unlocked) throw new FamVaultError("locked", "Unlock first");
+    const f = this._acc.file;
+    const sk = (await this.#device()).secretKey;
+    const d = await C.deriveAccountKeys({ password, secretKey: sk, email: f.email, salt: f.kdf.salt, iterations: f.kdf.iterations });
+    try { await C.openBundle(d.encKey, f.sealedKeys, `keys:${f.accountId}`); }
+    catch { throw new FamVaultError("wrong_password", "Wrong master password"); }
+    const raw = C.randomBytes(32);
+    try {
+      const key = await C.aesKeyFromRaw(raw);
+      const sealed = await C.sealBundle(key, this.keys.bundle, `bio:${f.accountId}`);
+      const record = await protector.protect(raw);
+      await this.store.set("bio", { accountId: f.accountId, kind: protector.kind, label: protector.label || "", record, sealed,
+        keysUpdatedAt: f.keysUpdatedAt || 0, passwordAt: nowMs(), createdAt: nowMs(), askForPasswords: false });
+    } finally { raw.fill(0); }
+  }
+
+  async disableBiometrics() { await this.store.del("bio"); }
+
+  async setBiometricOption(patch) {
+    const bio = await this.store.get("bio");
+    if (bio) await this.store.set("bio", { ...bio, ...patch });
+  }
+
+  /** Unlock with fingerprint/face. Throws need_password when the master password is due. */
+  async unlockWithBiometrics(protector) {
+    const st = await this.biometrics();
+    if (!st.enabled) throw new FamVaultError("bio_off", "Biometric unlock isn't on for this device");
+    if (st.needsPassword) throw new FamVaultError("need_password", st.reason);
+    const bio = await this.store.get("bio");
+    const acc = await this.localAccount();
+    let raw;
+    try { raw = await protector.release(bio.record); }
+    catch (e) {
+      if (e?.code === "invalidated") { await this.store.del("bio"); throw new FamVaultError("bio_invalidated", "Fingerprints or face on this device changed, so biometric unlock was turned off. Use your master password."); }
+      throw e;
+    }
+    let keys;
+    try { keys = await C.importBundle(await C.decryptJSON(await C.aesKeyFromRaw(raw), bio.sealed, `bio:${bio.accountId}`)); }
+    catch { throw new FamVaultError("bio_failed", "Biometric unlock didn't work. Use your master password."); }
+    finally { raw.fill?.(0); }
+    if (!this.provider) this.provider = acc.file.provider || "google";
+    this._acc = acc;
+    this.provider = acc.file.provider || "google";
+    await this.#openWithKeys(keys, null);
+    return this.me;
+  }
+
+  /** Ask for the fingerprint/face again (for showing or copying a password). Resolves true if it matched. */
+  async confirmBiometrics(protector) {
+    const bio = await this.store.get("bio");
+    if (!bio) return false;
+    const raw = await protector.release(bio.record);
+    raw.fill?.(0);
+    return true;
+  }
+
+  async #bioRestamp(f) {
+    const bio = await this.store.get("bio");
+    if (bio && bio.accountId === f.accountId) await this.store.set("bio", { ...bio, keysUpdatedAt: f.keysUpdatedAt || 0, passwordAt: nowMs() });
   }
 
   async #openWithKeys(keys, encKey) {
@@ -979,6 +1071,7 @@ export class FamVault {
 
     const oldFiles = [prec.fileId, this._acc.fileId];
     this._acc = { fileId: af.id, version: af.version, file: nf, dirty: false };
+    await this.#bioRestamp(nf);
     await this.#saveAccount(this._acc);
     await this.#saveVaultRec({ ...prec, fileId: pv.id, provider, version: pv.version, remote: JSON.parse(content), pending: {}, sent: {}, status: "ok", lastSync: t });
     await this.#setDevice({ email: who.email, provider });
@@ -1003,6 +1096,7 @@ export class FamVault {
     f.keysUpdatedAt = nowMs();
     this.encKey = encKey;
     this._acc.dirty = true;
+    await this.#bioRestamp(f);
     await this.#saveAccount(this._acc);
     await this.syncAccount();
   }

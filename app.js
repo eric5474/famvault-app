@@ -8,6 +8,7 @@ import { OneDrive } from "./onedrive.js";
 import { IdbStore } from "./store-idb.js";
 import { readImport, SOURCES } from "./importers.js";
 import { native } from "./native.js";
+import { bioAvailable, protectorFor } from "./bio.js";
 import { createAuth, AuthNeeded } from "./auth.js";
 import config from "./config.js";
 
@@ -62,6 +63,7 @@ function el(tag, props, ...kids) {
 }
 const ICONS = {
   logo: '<g transform="scale(.32)"><path fill="currentColor" fill-rule="nonzero" d="M50 6 L86 18 V46 C86 70 70 86 50 94 C30 86 14 70 14 46 V18 Z M44.3 49.2 L39 72 H61 L55.7 49.2 A10 10 0 1 0 44.3 49.2 Z"/></g>',
+  fingerprint: '<path d="M6.5 7.5A7 7 0 0 1 19 12v1.5M5 11.2V12a14 14 0 0 0 1.2 5.6M12 5a7 7 0 0 0-2 .3"/><path d="M8.6 20a11 11 0 0 1-1.1-8 4.5 4.5 0 0 1 9 .5v1a14 14 0 0 1-.9 5"/><path d="M12 12v1.5a10 10 0 0 0 1.6 5.5M18.5 17.3a16 16 0 0 0 .5-3.3"/>',
   all: '<path d="M4 6h16M4 12h16M4 18h16"/>', star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   vault: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M15 12h2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.2c2.4.2 4.1 1.8 4.6 4.8"/>',
@@ -366,9 +368,30 @@ async function renderUnlock() {
   const err = el("div", { class: "error hidden" });
   const form = el("form", { class: "stack" }, lab("Master password", pw.node), err, el("button", { type: "submit", class: "btn primary block" }, "Unlock"));
   formHandler(form, err, async () => { await fv.unlock({ password: pw.input.value }); startMain(); });
+  // fingerprint / face
+  const bio = await fv.biometrics();
+  const avail = bio.enabled ? await bioAvailable() : { ok: false };
+  let bioBox = null;
+  if (bio.enabled && avail.ok) {
+    const bioErr = el("div", { class: "error hidden" });
+    const go = async () => {
+      bioErr.classList.add("hidden");
+      try { await fv.unlockWithBiometrics(protectorFor(fv.me || acc?.file)); startMain(); }
+      catch (e) {
+        if (e?.code === "cancelled") return;
+        bioErr.textContent = errMsg(e); bioErr.classList.remove("hidden");
+        if (["bio_invalidated", "need_password"].includes(e?.code)) bioBtn.remove();
+      }
+    };
+    const bioBtn = bio.needsPassword ? null : el("button", { type: "button", class: "btn primary block bio-btn", onclick: go }, icon("fingerprint"), `Unlock with ${avail.label}`);
+    bioBox = el("div", { class: "stack" }, bioBtn, bio.needsPassword ? el("div", { class: "note small" }, bio.reason) : null, bioErr,
+      bioBtn ? el("div", { class: "or-line" }, "or use your master password") : null);
+    // Android shows its own prompt straight away; browsers need a tap first
+    if (bioBtn && native.available && !renderUnlock._shown) { renderUnlock._shown = true; setTimeout(go, 250); }
+  }
   authShell(
     el("div", { class: "row", style: "margin-top:22px" }, avatar(acc?.file.name), el("div", { class: "grow" }, el("div", { style: "font-weight:650" }, acc?.file.name || ""), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(provider), provider === "local" ? "On this device only" : dev.email))),
-    el("div", { class: "spacer" }), form, el("div", { class: "spacer" }),
+    el("div", { class: "spacer" }), bioBox, form, el("div", { class: "spacer" }),
     el("button", { class: "btn ghost sm block", onclick: async () => {
       if (!auth.of(provider).hasToken()) { try { await auth.of(provider).signIn({ email: dev.email, hint: dev.email }); } catch (e) { return toast(errMsg(e)); } }
       try { await fv.connect(provider); renderRecoverStart(); } catch (e) { toast(errMsg(e)); }
@@ -449,7 +472,9 @@ let lastActivity = Date.now();
 
 async function startMain() {
   Object.assign(state, { view: "items", filter: "all", selected: null, editing: null, showDetail: false });
+  await refreshBio();
   render();
+  offerBiometrics();
   syncNow({ quiet: true, full: true });
   if (pendingLink) setTimeout(handlePendingLink, 300);
   if (fv.chat.available) fv.chat.ensureMailbox().then(() => chatTick(true)).catch(() => {});
@@ -483,7 +508,7 @@ function linkBox(url, label) {
       navigator.share ? el("button", { type: "button", class: "btn sm", onclick: () => navigator.share({ title: "CredSafe", text: "Join me on CredSafe, our family password manager:", url }).catch(() => {}) }, "Share…") : null));
 }
 function lockApp(msg) {
-  fv.lock(); state.selected = null; state.editing = null;
+  fv.lock(); state.selected = null; state.editing = null; state.bioOkAt = 0; renderUnlock._shown = false;
   closeDialogs(); renderUnlock();
   if (msg) toast(msg);
 }
@@ -679,9 +704,9 @@ function detailPane() {
     let shown = !secret;
     const val = el("div", { class: "val" + (secret ? " pw" : "") }, secret ? "••••••••••••" : value);
     const actions = el("div", { class: "actions" });
-    if (secret) { const b = el("button", { class: "icon-btn", title: "Reveal", onclick: () => { shown = !shown; val.textContent = shown ? value : "••••••••••••"; b.replaceChildren(icon(shown ? "eyeoff" : "eye")); } }, icon("eye")); actions.append(b); }
+    if (secret) { const b = el("button", { class: "icon-btn", title: "Reveal", onclick: async () => { if (!shown && !(await bioGuard())) return; shown = !shown; val.textContent = shown ? value : "••••••••••••"; b.replaceChildren(icon(shown ? "eyeoff" : "eye")); } }, icon("eye")); actions.append(b); }
     if (link) actions.append(el("button", { class: "icon-btn", title: "Open", onclick: () => window.open(/^https?:\/\//.test(value) ? value : "https://" + value, "_blank", "noopener,noreferrer") }, icon("open")));
-    actions.append(el("button", { class: "icon-btn", title: "Copy", onclick: () => copy(value, `${label} copied`) }, icon("copy")));
+    actions.append(el("button", { class: "icon-btn", title: "Copy", onclick: async () => { if (secret && !(await bioGuard())) return; copy(value, `${label} copied`); } }, icon("copy")));
     return el("div", { class: "f" }, el("div", { class: "grow" }, el("div", { class: "lbl" }, label), val), actions);
   };
   const totpBox = it.totp ? el("div", { class: "f" }) : null;
@@ -1378,12 +1403,12 @@ function settingsPage() {
   return el("div", { class: "page-inner stack" }, el("h2", {}, "Settings"),
     el("div", { class: "card stack" }, el("div", { class: "member" }, avatar(fv.me.name), el("div", { class: "grow" }, el("b", {}, fv.me.name), el("div", { class: "small muted row", style: "gap:6px" }, providerMark(home()), home() === "local" ? "Kept on this device only" : `${storageOf()}: ${fv.me.email}`))),
       el("div", { class: "row", style: "flex-wrap:wrap" },
-        el("button", { class: "btn sm", onclick: async () => download("CredSafe-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)) }, "Download Emergency Kit"),
+        el("button", { class: "btn sm", onclick: async () => { if (await bioGuard()) download("CredSafe-Emergency-Kit.txt", emergencyKitText((await fv.deviceInfo()).secretKey)); } }, "Download Emergency Kit"),
         el("button", { class: "btn sm", onclick: changePasswordDialog }, "Change master password"),
         el("button", { class: "btn sm", onclick: () => syncNow() }, icon("refresh"), "Sync now"))),
     home() === "local" ? backupCard() : null,
     linkedSignInsCard(),
-    el("div", { class: "card stack" }, el("b", {}, "Security"), lab("Lock automatically after", autolock),
+    el("div", { class: "card stack" }, el("b", {}, "Security"), biometricSetting(), lab("Lock automatically after", autolock),
       el("div", { class: "row", style: "flex-wrap:wrap" }, el("button", { class: "btn sm", onclick: () => lockApp() }, icon("lock"), "Lock now"),
         el("button", { class: "btn sm danger", onclick: async () => {
           if (await confirmDialog("Remove CredSafe from this device?", home() === "local" ? "Your vault is only on this device, so this deletes it for good — passwords, passkeys and all. Move it to Google Drive or OneDrive first if you want to keep it." : `Deletes the encrypted copy and Secret Key from this browser and signs out. Your vaults stay in your ${storageOf()} and on your other devices. Unsynced changes made here will be lost.`, home() === "local" ? "Delete my vault" : "Remove from device")) {
@@ -1463,6 +1488,68 @@ function linkedSignInsCard() {
             catch (e) { toast(errMsg(e)); }
           } }, providerMark(other), `Add ${PROVIDERS[other]} sign-in`)));
 }
+// ---------------- fingerprint / face unlock ----------------
+/** When "ask before showing or copying passwords" is on, check the fingerprint/face (good for a minute). */
+async function bioGuard() {
+  if (!state.bio?.enabled || !state.bio.askForPasswords) return true;
+  if (Date.now() - (state.bioOkAt || 0) < 60e3) return true;
+  try { await fv.confirmBiometrics(protectorFor(fv.me)); state.bioOkAt = Date.now(); return true; }
+  catch (e) {
+    if (e?.code === "invalidated") { await fv.disableBiometrics(); await refreshBio(); toast("Fingerprints on this device changed, so biometric unlock was turned off"); return true; }
+    if (e?.code !== "cancelled") toast(errMsg(e));
+    return false;
+  }
+}
+async function refreshBio() { state.bio = await fv.biometrics(); }
+
+/** Once per device, after a password unlock, offer fingerprint/face unlock. */
+async function offerBiometrics() {
+  if (state.bio?.enabled || prefs.bioOffered) return;
+  const av = await bioAvailable();
+  if (!av.ok) return;
+  prefs.bioOffered = true; savePrefs();
+  setTimeout(async () => {
+    if (!fv.unlocked || document.querySelector(".overlay")) return;
+    if (await confirmDialog(`Use ${av.label} to unlock?`, "Open CredSafe with your fingerprint or face instead of typing your master password every time. You can change this in Settings → Security.", "Turn on", false)) enableBioDialog();
+  }, 1500);
+}
+
+function biometricSetting() {
+  const box = el("div", { class: "stack bio-setting" });
+  (async () => {
+    const st = state.bio || await fv.biometrics();
+    const av = await bioAvailable();
+    const title = el("div", { class: "row", style: "gap:8px" }, icon("fingerprint"), el("b", { class: "grow" }, `Unlock with ${st.enabled ? (st.label || av.label || "fingerprint or face") : (av.label || "fingerprint or face")}`));
+    if (st.enabled) {
+      const ask = el("input", { type: "checkbox", checked: st.askForPasswords, onchange: async (e) => { await fv.setBiometricOption({ askForPasswords: e.target.checked }); await refreshBio(); toast("Saved"); } });
+      box.replaceChildren(title,
+        el("div", { class: "small muted" }, st.needsPassword ? st.reason : "On for this device. You'll still need your master password every 2 weeks, after changing it, and if fingerprints or faces on this device change."),
+        el("label", { class: "check" }, ask, el("span", {}, "Also ask before showing or copying a password, and before downloading the Emergency Kit")),
+        el("div", {}, el("button", { class: "btn sm", onclick: async () => { await fv.disableBiometrics(); await refreshBio(); toast("Biometric unlock turned off"); render(); } }, "Turn off")));
+    } else if (av.ok) {
+      box.replaceChildren(title,
+        el("div", { class: "small muted" }, "Open CredSafe with your fingerprint or face instead of typing your master password. The key it uses never leaves this device."),
+        el("div", {}, el("button", { class: "btn sm primary", onclick: enableBioDialog }, "Turn on")));
+    } else {
+      box.replaceChildren(title, el("div", { class: "small muted" }, av.why));
+    }
+  })().catch(() => {});
+  return box;
+}
+
+async function enableBioDialog() {
+  const pw = passwordField({ autocomplete: "current-password" });
+  const av = await bioAvailable();
+  await dialog(`Turn on ${av.label || "biometric"} unlock`, el("div", { class: "stack" },
+    el("p", { style: "margin:0" }, "Enter your master password, then confirm with your fingerprint or face."),
+    lab("Master password", pw.node),
+    el("div", { class: "small muted" }, "Anyone whose fingerprint or face is set up on this device will be able to open CredSafe here.")),
+    [{ label: "Cancel" }, { label: "Continue", cls: "primary", onClick: async () => {
+      try { await fv.enableBiometrics({ password: pw.input.value, protector: protectorFor(fv.me) }); await refreshBio(); toast("Biometric unlock is on"); render(); }
+      catch (e) { if (e?.code !== "cancelled") toast(errMsg(e)); return false; }
+    } }]);
+}
+
 async function changePasswordDialog() {
   const old = passwordField({ autocomplete: "current-password" });
   const p = newPasswordFields("New master password");

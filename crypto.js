@@ -270,7 +270,10 @@ export async function generateAccountKeys() {
 }
 export async function sealBundle(key, bundle, aad) { return encryptJSON(key, bundle, aad); }
 export async function openBundle(key, sealed, aad) {
-  const bundle = await decryptJSON(key, sealed, aad);
+  return importBundle(await decryptJSON(key, sealed, aad));
+}
+/** Turn a decrypted key bundle back into usable (non-extractable) keys. */
+export async function importBundle(bundle) {
   return {
     bundle,
     privateKey: await subtle.importKey("pkcs8", unb64(bundle.rsa), { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]),

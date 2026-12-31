@@ -297,3 +297,7 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 .chat-tools .icon-btn { padding: 4px; }
 .chat-tools .icon-btn.on { color: var(--accent); }
 @media (pointer: coarse) { .chat-tools { opacity: .6; flex-direction: column; } }
+.bio-btn { gap: 10px; }
+.bio-btn svg { width: 22px; height: 22px; }
+.bio-setting { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.bio-setting > .row svg { width: 20px; height: 20px; flex: none; color: var(--accent); }

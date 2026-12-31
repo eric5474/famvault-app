@@ -9,9 +9,9 @@ no passwords or personal data.
 Open **https://eric5474.github.io/famvault-app/** and tap **Continue with Google** or **Continue with Microsoft**.
 On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home screen*, Safari Share → *Add to Home Screen*).
 
-## Android app (test version 0.1.8)
+## Android app (test version 0.1.9)
 
-**Download:** [CredSafe-android-0.1.8.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.8.apk)
+**Download:** [CredSafe-android-0.1.9.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.9.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -31,15 +31,29 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`9de55177e708fa34e273ad3476e9795450b0e6bc42a2f63a4b94e626742f7010`
+`be273b97e7a99259e99548e82fb50506b9f5d8fb25569db30b4cc93a8890b4b2`
+
+## Fingerprint and face unlock
+
+In **Settings → Security → Unlock with fingerprint or face**, enter your master password once and
+confirm with your finger or face. After that CredSafe opens with your fingerprint or face.
+
+- **Android app (0.1.9 or newer):** uses Android's fingerprint or face unlock. The key is kept in the
+  phone's secure hardware and Android wipes it if fingerprints or faces are added or removed.
+- **iPhone, iPad, Mac and Windows (in the browser):** uses Face ID, Touch ID or Windows Hello. Needs a
+  recent browser (Safari on iOS 18 or later, or Chrome). If your browser can't do it, Settings says so.
+- You still need your master password every 2 weeks, after changing it, and on a new device.
+- Optional: also ask for your fingerprint or face before showing or copying a password.
+- Anyone whose fingerprint or face is set up on that phone or computer can open CredSafe there.
 
 ## Family chat
 
 Open **Chats** to send messages, photos and videos (up to 100 MB each) to a family member.
 Everything is encrypted on your phone first; only you and the person you're chatting with
-can read it. Messages are stored in each sender's own Google Drive as encrypted files that
-only CredSafe can make sense of.
+can read it. Chats are kept only on your phones. Google Drive only passes new messages along
+(encrypted) and they're deleted from it as soon as the other phone has them. You can turn on
+disappearing messages (24 hours or 7 days after they're seen) and Keep the ones you want.
 
-To chat, both of you need CredSafe 0.1.8 or newer and each other's **latest** contact card:
+To chat, both of you need CredSafe 0.1.5 or newer and each other's **latest** contact card:
 if someone shows "Can't chat yet", tap them and send your link again (they do the same).
 Chat currently works between Google accounts.
