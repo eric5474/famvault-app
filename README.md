@@ -12,9 +12,9 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app
 
-Test version 0.2.4.
+Test version 0.3.0.
 
-**Download:** [CredSafe-android-0.2.4.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.2.4.apk)
+**Download:** [CredSafe-android-0.3.0.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.3.0.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -33,7 +33,7 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`ea3902bff63fd79e4e2b7bdff44b7347ccb5ec13c3b7cb4786e7d6a01c33a174`
+`e6eec75bf3e4ff9878da6cdcd4c2cc44cbe2102df520eacbeee5f701c7e5996e`
 
 ## Your account and where your passwords live
 
@@ -87,6 +87,26 @@ confirm with your finger or face. After that CredSafe opens with your fingerprin
 - You still need your master password every 2 weeks, after changing it, and on a new device.
 - Optional: also ask for your fingerprint or face before showing or copying a password.
 - Anyone whose fingerprint or face is set up on that phone or computer can open CredSafe there.
+
+## Autofill on Android (0.3.0 or newer)
+
+CredSafe can fill your usernames and passwords in other apps and websites, and save new ones.
+
+1. **Turn it on once:** CredSafe → Settings → Autofill → **Turn on autofill**, then choose CredSafe.
+   (On some phones it's under Android Settings → Passwords & accounts → Autofill service.)
+2. **In Chrome**, also turn on Chrome → Settings → Autofill services → **Autofill using another service**.
+   Firefox, Samsung Internet, Edge and Brave work without this.
+3. **Tap a login box.** CredSafe suggests the logins saved for that website or app. Pick one, confirm with
+   your fingerprint (or master password), and it fills in.
+4. **Apps:** the first time, tap **Search CredSafe…**, find the login, and keep
+   "Suggest the one I pick for … next time" ticked. Logins imported from Bitwarden or Google that already
+   name the app are suggested straight away.
+5. **New logins:** when you sign in or sign up somewhere new, Android asks whether to save it to CredSafe.
+   On Android 8 CredSafe asks the next time you open it.
+
+Safety: CredSafe only suggests a website login on that same site (amazon.in, not amazon.in.evil.io), and a
+login for an app only on the app you linked it to. Suggestions show only names and usernames; the password
+is read from your vault after you unlock, and nothing is sent to any server to fill.
 
 ## Family chat
 
