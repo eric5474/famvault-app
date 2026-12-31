@@ -85,27 +85,32 @@ export function createAuth(config) {
       if (!mock && t && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(t.value, () => {});
       g.clear();
     },
-    /** Google's file picker, so the user can open a vault shared with them (Drive's drive.file rule). */
-    async pickVaultFile(fileId) {
+    /** Google's file picker, so the user can open vaults shared with them (Drive's drive.file rule). Resolves to the picked file ids. */
+    async pickVaultFiles(fileIds = []) {
       if (mock) {
-        if (!fileId) throw new Error("In test mode, paste the invite code instead");
-        const r = await fetch(`${config.driveBase}/mock/pick`, { method: "POST", headers: { Authorization: `Bearer ${g.get().value}` }, body: JSON.stringify({ fileId }) });
-        if (!r.ok) throw new Error("You don't have access to that vault yet. Ask the owner to add you.");
-        return fileId;
+        if (!fileIds.length) throw new Error("In test mode, paste the invite code instead");
+        for (const fileId of fileIds) {
+          const r = await fetch(`${config.driveBase}/mock/pick`, { method: "POST", headers: { Authorization: `Bearer ${g.get().value}` }, body: JSON.stringify({ fileId }) });
+          if (!r.ok) throw new Error("You don't have access to that vault yet. Ask the owner to add you.");
+        }
+        return fileIds;
       }
       await loadScript("https://apis.google.com/js/api.js");
       await new Promise((r) => window.gapi.load("picker", r));
       const P = window.google.picker;
       const view = new P.DocsView(P.ViewId.DOCS).setMimeTypes(VAULT_MIME).setIncludeFolders(false);
-      if (fileId && typeof view.setFileIds === "function") view.setFileIds(fileId);
+      if (fileIds.length && typeof view.setFileIds === "function") view.setFileIds(fileIds.join(","));
       return new Promise((resolve, reject) => {
-        new P.PickerBuilder().addView(view).setOAuthToken(g.get().value).setDeveloperKey(config.googleApiKey).setAppId(config.googleAppId)
-          .setTitle("Choose the shared CredSafe vault").setCallback((d) => {
-            if (d.action === P.Action.PICKED) resolve(d.docs[0].id);
-            else if (d.action === P.Action.CANCEL) reject(new Error("No vault chosen"));
-          }).build().setVisible(true);
+        const b = new P.PickerBuilder().addView(view).setOAuthToken(g.get().value).setDeveloperKey(config.googleApiKey).setAppId(config.googleAppId)
+          .setTitle(fileIds.length > 1 ? `Select all ${fileIds.length} shared CredSafe vaults` : "Choose the shared CredSafe vault");
+        if (fileIds.length > 1) b.enableFeature(P.Feature.MULTISELECT_ENABLED);
+        b.setCallback((d) => {
+          if (d.action === P.Action.PICKED) resolve(d.docs.map((x) => x.id));
+          else if (d.action === P.Action.CANCEL) reject(new Error("No vault chosen"));
+        }).build().setVisible(true);
       });
     },
+    async pickVaultFile(fileId) { return (await this.pickVaultFiles(fileId ? [fileId] : []))[0]; },
   };
 
   // ---------------- Microsoft ----------------

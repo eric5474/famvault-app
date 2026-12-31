@@ -11,9 +11,9 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app
 
-Test version 0.1.11.
+Test version 0.1.12.
 
-**Download:** [CredSafe-android-0.1.11.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.11.apk)
+**Download:** [CredSafe-android-0.1.12.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.1.12.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -32,7 +32,7 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`8e4e4869236422e647287b978d3459cdf9120440ec6fc966a144b483d94b6653`
+`1f6b88a0e34c6e622fbd8321268f9ef3b07dab6aaeb48c69b74452e32d5641e6`
 
 ## Backup on your phone
 
@@ -47,20 +47,22 @@ password or passkey changes. The file is encrypted and stays on the phone even i
 - On iPhone or a computer, **Download backup file** in Settings saves the same file by hand.
 - Chats aren't in the backup.
 
-## Sharing with the family
+## Vaults and sharing with the family
 
-Your **Personal** vault is private: only you can see it. The **Family** vault holds just the passwords
-you choose to share, like Wi-Fi, Netflix or the electricity account.
+Open **Vaults** to see your vaults and make new ones.
 
-- **Set it up once:** Family & recovery → **Set up Family vault**, and tick who's in it.
-- **Share one password:** open it and tap **Share with family**. It moves from Personal to Family.
-- **Share several:** open Personal and tap **Share some with family**, then tick them.
-- **Take one back:** open it in Family and tap **Make personal**. It's removed from everyone else's
-  CredSafe (they may already have seen it, so change the password if that matters).
-- **New family member:** after you verify them, CredSafe asks whether to add them to the Family vault.
+- **Personal** is only for you and is never shared.
+- **Shared vaults:** make as many as you like (Home, Kids' school, Streaming…) with **Create vault**,
+  even before you've added anyone, and even in "this device only" mode (they move to Google Drive or
+  OneDrive with Settings → Back up & sync, and can be shared from then on).
+- **Family group:** under Family, choose the people who are your family once. Tick **Share with family
+  group** on any number of vaults. Everyone in the group gets all of them, and anyone you add to the group
+  later gets them too. Taking someone out of the group takes them out of all those vaults (with new keys).
+- **One invite code** opens all the family vaults at once: Vaults → *Open a vault someone shared with me*.
+- **Moving passwords:** open a password and tap **Share** (choose the vault) or **Make personal**;
+  or in Personal, **Share some** to move several at once.
 
-Everyone in the Family vault can see, add and edit its passwords. Only the person who set it up can
-add or remove people.
+Everyone in a shared vault can see, add and edit its passwords. Only its owner can add or remove people.
 
 ## Fingerprint and face unlock
 

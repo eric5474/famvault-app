@@ -313,3 +313,13 @@ details > summary { list-style: none; } details > summary::-webkit-details-marke
 .pick-row:hover { background: var(--line); }
 .pick-row .favicon { width: 32px; height: 32px; font-size: 14px; flex: none; border-radius: 8px; }
 .card > .row:first-child > svg { width: 20px; height: 20px; flex: none; color: var(--accent); }
+/* Vaults page */
+.vault-card { gap: 12px; display: flex; flex-direction: column; }
+.vault-card .vault-ico { width: 36px; height: 36px; border-radius: 10px; font-size: 15px; }
+.vault-card .vault-ico svg { width: 18px !important; height: 18px !important; }
+.vault-card.is-family { border-color: #f3b6a1; }
+.pill.fam { background: #ffe5dc; color: #b3431f; }
+@media (prefers-color-scheme: dark) { .pill.fam { background: #4a2418; color: #ffb59c; } .vault-card.is-family { border-color: #6b3a2a; } }
+.fam-toggle { flex: 1 1 100%; align-items: center; gap: 8px; font-size: 14px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--accent-soft); font-size: 14px; }
+.chip .avatar { width: 24px; height: 24px; font-size: 12px; }

@@ -384,6 +384,7 @@ export class FamVault {
       sharedVaults: FamVault.#mergeMaps(rd.sharedVaults, ld.sharedVaults),
       links: FamVault.#mergeMaps(rd.links, ld.links),
     };
+    if (rd.familyGroup || ld.familyGroup) md.familyGroup = { members: FamVault.#mergeMaps(rd.familyGroup?.members, ld.familyGroup?.members) };
     if (rd.chat || ld.chat) {
       const ms = [rd.chat?.mailbox, ld.chat?.mailbox].filter(Boolean).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       md.chat = { mailbox: ms[0] || null, drops: FamVault.#mergeMaps(rd.chat?.drops, ld.chat?.drops) };
@@ -775,7 +776,10 @@ export class FamVault {
 
   async createSharedVault(name, memberIds = [], { family = false } = {}) {
     const provider = this.provider || "google";
-    if (provider === "local") throw new FamVaultError("needs_cloud", "Shared vaults live in Google Drive or OneDrive. Move your CredSafe there first: Settings → Back up & sync.");
+    // with a family vault, everyone in the family group is included
+    if (family) memberIds = [...new Set([...memberIds, ...this.familyGroup.filter((c) => this.canShareWith(c.accountId, provider)).map((c) => c.accountId)])];
+    // "this device only": the vault can be made and filled now; people are added once it's in Google Drive or OneDrive
+    if (provider === "local") memberIds = [];
     const members = [this.me, ...memberIds.map((id) => this.#memberFor(this.#contact(id), provider))];
     const vaultId = C.newId();
     const vkRaw = C.randomBytes(32);
@@ -828,6 +832,7 @@ export class FamVault {
 
   async addMember(vaultId, accountId) {
     const rec = await this.#vaultRec(vaultId);
+    if ((rec.provider || "google") === "local") throw new FamVaultError("needs_cloud", "This vault is only on this device. To share it, move CredSafe to Google Drive or OneDrive first: Settings → Back up & sync.");
     const c = this.#memberFor(this.#contact(accountId), rec.provider || "google");
     await this.#ownerWrite(vaultId, async (next) => {
       if (next.members.some((m) => m.accountId === accountId)) return;
@@ -838,31 +843,92 @@ export class FamVault {
   }
   /** Can this contact join a vault stored with `provider` right now? */
   canShareWith(accountId, provider = this.provider || "google") {
+    if (provider === "local") return false;
     const c = this.data.contacts[accountId];
     return !!(c && !c.removed && FamVault.emailFor(c, provider));
   }
 
-  // ---------- the Family vault: one shared vault for everything the family shares ----------
-  /** The Family vault this person can use (the one they own first, then the oldest they're in). */
+  // ---------- the family group and the vaults shared with it ----------
+  // The family group is a list of contacts kept in the (encrypted) account data. Any number of shared
+  // vaults can be "shared with the family group" (the family flag in the vault's encrypted meta).
+  // The owner's devices keep those vaults' members in step with the group.
+  #groupMap() {
+    if (this.data.familyGroup) return this.data.familyGroup.members || {};
+    // before 0.1.12 there was no group: start it from the people in the family vaults I own
+    const m = {};
+    for (const v of this.vaults) if (v.family && v.isOwner) for (const x of v.members) if (x.accountId !== this.me.accountId) m[x.accountId] = { updatedAt: 0 };
+    return m;
+  }
+  /** Contacts in the family group. */
+  get familyGroup() {
+    const m = this.#groupMap();
+    return this.contacts.filter((c) => m[c.accountId] && !m[c.accountId].removed);
+  }
+  inFamilyGroup(accountId) { return this.familyGroup.some((c) => c.accountId === accountId); }
+  /** Vaults shared with the family group (any owner). */
+  get familyVaults() { return this.vaults.filter((v) => v.family && v.status !== "lost"); }
+  /** The family vault to suggest first: one I own, else the oldest I'm in. */
   get familyVault() {
-    const fam = this.vaults.filter((v) => v.family && v.status !== "lost");
+    const fam = this.familyVaults;
     return fam.find((v) => v.isOwner) || fam[0] || null;
   }
   /** Contacts that could be added to a vault stored where this account lives. */
   familyCandidates(provider = this.provider || "google") {
-    return this.contacts.filter((c) => FamVault.emailFor(c, provider));
+    return this.contacts.filter((c) => this.canShareWith(c.accountId, provider));
   }
-  /** Contacts not yet in the Family vault who could be added (owner only). */
-  familyMissing() {
-    const v = this.familyVault;
-    if (!v || !v.isOwner) return [];
-    return this.familyCandidates(v.provider).filter((c) => !v.members.some((m) => m.accountId === c.accountId));
+  /** Family-group people missing from family vaults I own: [{vaultId, contacts}] (only those who can be added). */
+  familyGaps() {
+    const out = [];
+    for (const v of this.familyVaults) {
+      if (!v.isOwner || v.provider === "local") continue;
+      const missing = this.familyGroup.filter((c) => this.canShareWith(c.accountId, v.provider) && !v.members.some((m) => m.accountId === c.accountId));
+      if (missing.length) out.push({ vaultId: v.vaultId, contacts: missing });
+    }
+    return out;
   }
-  /** Create the Family vault (or return the existing one), shared with the given contacts (default: everyone reachable). */
+  /** Old name: people missing from my first family vault. */
+  familyMissing() { return this.familyGaps().find((g) => g.vaultId === this.familyVault?.vaultId)?.contacts || []; }
+
+  /** Put contacts in (or take them out of) the family group. Adding also gives them every family vault I own; removing takes them out of those. */
+  async setFamilyGroup(accountIds, inGroup = true) {
+    const t = nowMs();
+    const members = { ...this.#groupMap() };
+    for (const id of accountIds) { this.#contact(id); members[id] = inGroup ? { updatedAt: t } : { removed: true, updatedAt: t }; }
+    this.data.familyGroup = { members };
+    await this.#saveData();
+    const changed = [];
+    for (const v of this.familyVaults) {
+      if (!v.isOwner || v.provider === "local") continue;
+      for (const id of accountIds) {
+        const has = v.members.some((m) => m.accountId === id);
+        if (inGroup && !has && this.canShareWith(id, v.provider)) { await this.addMember(v.vaultId, id); changed.push(v.vaultId); }
+        if (!inGroup && has) { await this.removeMember(v.vaultId, id); changed.push(v.vaultId); }
+      }
+    }
+    try { await this.syncAccount(); } catch { /* retried on next sync */ }
+    await this.#rebuildViews();
+    return [...new Set(changed)];
+  }
+  /** Add family-group people missing from the family vaults I own. Returns the vaultIds changed. */
+  async syncFamilyAccess() {
+    const changed = [];
+    for (const g of this.familyGaps()) { for (const c of g.contacts) await this.addMember(g.vaultId, c.accountId); changed.push(g.vaultId); }
+    return changed;
+  }
+  /** Share a vault I own with the family group (adds everyone in it), or stop (people stay until removed). */
+  async setVaultFamily(vaultId, on) {
+    await this.#ownerWrite(vaultId, async (next) => {
+      const k = await this.#vaultKey(next);
+      const meta = await C.decryptJSON(k, next.encName, nameAad(vaultId, next.keyVersion));
+      const nm = { ...meta }; if (on) nm.family = true; else delete nm.family;
+      next.encName = await C.encryptJSON(k, nm, nameAad(vaultId, next.keyVersion));
+    });
+    if (on) await this.syncFamilyAccess();
+  }
+  /** Create a vault shared with the family group (old name kept for the "Family" vault). */
   async createFamilyVault(memberIds = null, name = "Family") {
-    if (this.familyVault) return this.familyVault.vaultId;
-    const ids = memberIds ?? this.familyCandidates().map((c) => c.accountId);
-    return this.createSharedVault(name, ids, { family: true });
+    if (memberIds?.length) await this.setFamilyGroup(memberIds, true);
+    return this.createSharedVault(name, [], { family: true });
   }
   /** Move items to another vault (e.g. Personal → Family to share them, or back to make them private). */
   async moveItems(refs, toVaultId) {
@@ -947,13 +1013,25 @@ export class FamVault {
     return newId;
   }
 
-  inviteCode(vaultId) {
-    const v = this.vault(vaultId);
-    return encodeCode("FVI1", { f: v.fileId, v: vaultId, o: this.me.name, p: v.provider || "google" });
+  /** Invite code for one vault, or several of mine stored in the same place (e.g. all family vaults). */
+  inviteCode(vaultIds) {
+    const vs = (Array.isArray(vaultIds) ? vaultIds : [vaultIds]).map((id) => this.vault(id)).filter(Boolean);
+    if (!vs.length) throw new FamVaultError("no_vault", "No vault to share");
+    if (vs.some((v) => v.provider === "local")) throw new FamVaultError("needs_cloud", "This vault is only on this device. Move CredSafe to Google Drive or OneDrive first: Settings → Back up & sync.");
+    const p = vs[0].provider || "google";
+    const same = vs.filter((v) => (v.provider || "google") === p);
+    if (same.length === 1) return encodeCode("FVI1", { f: same[0].fileId, v: same[0].vaultId, o: this.me.name, p });
+    return encodeCode("FVI1", { vs: same.map((v) => [v.fileId, v.vaultId]), o: this.me.name, p });
+  }
+  /** One code for all the family vaults I own (in my storage). */
+  familyInviteCode() {
+    const ids = this.familyVaults.filter((v) => v.isOwner && v.provider === (this.provider || "google")).map((v) => v.vaultId);
+    return ids.length ? this.inviteCode(ids) : null;
   }
   parseInvite(code) {
     const i = decodeCode("FVI1", code, "vault invite code");
-    return { fileId: i.f, vaultId: i.v, ownerName: i.o, provider: PROVIDERS[i.p] ? i.p : "google" };
+    const vaults = Array.isArray(i.vs) ? i.vs.map(([f, v]) => ({ fileId: f, vaultId: v })) : [{ fileId: i.f, vaultId: i.v }];
+    return { fileId: vaults[0].fileId, vaultId: vaults[0].vaultId, vaults, ownerName: i.o, provider: PROVIDERS[i.p] ? i.p : "google" };
   }
 
   /** After the member opened the shared file (Drive file picker or invite code). */
@@ -1112,7 +1190,22 @@ export class FamVault {
     const af = await drive.create({ name: ACCOUNT_FILE, appData: true, content: JSON.stringify(nf) });
 
     const oldFiles = [prec.fileId, this._acc.fileId];
-    this._acc = { fileId: af.id, version: af.version, file: nf, dirty: false };
+    // shared vaults made while on this device only: move them too (still just me in them)
+    for (const [vid, sv] of Object.entries(this.data.sharedVaults)) {
+      if (sv.removed || (sv.provider || "google") !== "local") continue;
+      const rec = await this.#vaultRec(vid);
+      const vf = JSON.parse((await local.read(rec.fileId)).content);
+      vf.owner = { ...vf.owner, email: who.email };
+      vf.members = vf.members.map((m) => (m.accountId === f.accountId ? { ...m, email: who.email } : m));
+      vf.membershipSig = await C.sign(this.keys.signKey, membershipPayload(vf));
+      const created = await drive.create({ name: `CredSafe shared vault ${vid.slice(0, 6)}.famvault`, mimeType: VAULT_MIME, content: JSON.stringify(vf),
+        writersCanShare: false, appProperties: { famvault: "vault", vaultId: vid } });
+      this.data.sharedVaults[vid] = { fileId: created.id, provider, updatedAt: t };
+      await this.#saveVaultRec({ ...rec, fileId: created.id, provider, version: created.version, remote: vf, pending: {}, sent: {}, status: "ok", lastSync: t });
+      oldFiles.push(rec.fileId);
+    }
+    if (oldFiles.length > 2) nf.data = await C.encryptJSON(this.adk, this.data, `data:${f.accountId}`);
+    this._acc = { fileId: af.id, version: af.version, file: nf, dirty: oldFiles.length > 2 };
     await this.#bioRestamp(nf);
     await this.#saveAccount(this._acc);
     await this.#saveVaultRec({ ...prec, fileId: pv.id, provider, version: pv.version, remote: JSON.parse(content), pending: {}, sent: {}, status: "ok", lastSync: t });
