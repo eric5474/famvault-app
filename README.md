@@ -12,9 +12,9 @@ On a phone you can add it to your home screen (Chrome ⋮ → *Add to Home scree
 
 ## Android app
 
-Test version 0.3.0.
+Test version 0.3.1.
 
-**Download:** [CredSafe-android-0.3.0.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.3.0.apk)
+**Download:** [CredSafe-android-0.3.1.apk](https://github.com/eric5474/famvault-app/raw/main/android/CredSafe-android-0.3.1.apk)
 (5 MB, Android 8 or newer)
 
 The app adds **Import → Directly from an app on this phone**: it moves passwords *and passkeys* from
@@ -33,7 +33,7 @@ To install:
 **Updating:** install the new file over the old one.
 
 To check the file you downloaded is the real one, its SHA-256 is:
-`e6eec75bf3e4ff9878da6cdcd4c2cc44cbe2102df520eacbeee5f701c7e5996e`
+`8fdafa06db2e434fabcf1aab396243856fc19f92b06ed6ef6e5ac9d1c6234498`
 
 ## Your account and where your passwords live
 
@@ -88,7 +88,7 @@ confirm with your finger or face. After that CredSafe opens with your fingerprin
 - Optional: also ask for your fingerprint or face before showing or copying a password.
 - Anyone whose fingerprint or face is set up on that phone or computer can open CredSafe there.
 
-## Autofill on Android (0.3.0 or newer)
+## Autofill on Android (0.3.1 or newer)
 
 CredSafe can fill your usernames and passwords in other apps and websites, and save new ones.
 
@@ -103,10 +103,31 @@ CredSafe can fill your usernames and passwords in other apps and websites, and s
    name the app are suggested straight away.
 5. **New logins:** when you sign in or sign up somewhere new, Android asks whether to save it to CredSafe.
    On Android 8 CredSafe asks the next time you open it.
+6. **Nothing appears?** Open CredSafe → Settings → Autofill → **Autofill check**. It says whether Android asked
+   CredSafe, in which app, and which boxes it found. Send a screenshot of it if suggestions still don't show.
 
 Safety: CredSafe only suggests a website login on that same site (amazon.in, not amazon.in.evil.io), and a
 login for an app only on the app you linked it to. Suggestions show only names and usernames; the password
 is read from your vault after you unlock, and nothing is sent to any server to fill.
+
+## Share a login with someone who doesn't use CredSafe (0.3.1 or newer)
+
+Open the item and tap **Share a link**. Choose how long the link works: **1 hour, 5 hours, 7 hours, 12 hours,
+24 hours or 1 week**. Optionally:
+
+- **Only the first person who opens it**: the link stops working after one view.
+- **Also ask for a passcode**: CredSafe suggests one; tell it to the person separately (a phone call), not in
+  the same message as the link.
+
+Copy the link or tap **Send…** to share it by WhatsApp, SMS or email. The person opens it in any browser,
+without an account, and sees a copy of the item with Copy buttons.
+
+- The item is encrypted on your phone. The key is in the link after **#**, which browsers never send to any
+  server, so CredSafe Cloud stores only scrambled data and can't read it. It's deleted when the link expires.
+- Passkeys, 2-factor codes and old passwords are never shared. Later changes to the item aren't shown.
+- **Settings → Shared links** lists your links, how often each was opened, and lets you **Remove** one
+  straight away.
+- Needs an email log-in (Settings → Storage → Add email log-in), since the links are kept on CredSafe Cloud.
 
 ## Family chat
 
